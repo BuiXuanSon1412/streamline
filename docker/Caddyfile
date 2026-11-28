@@ -1,0 +1,32 @@
+{
+	admin off
+	auto_https off
+}
+
+:8080 {
+	# Internal endpoints are only reachable inside the compose network.
+	@internal path /internal /internal/*
+	handle @internal {
+		respond 404
+	}
+
+	@api path /api/* /ws/* /healthz /readyz
+	handle @api {
+		reverse_proxy api:8000 {
+			header_up X-Request-ID {http.request.uuid}
+		}
+	}
+
+	# MediaMTX subfolder rules: strip the prefix and rewrite Location headers.
+	handle_path /hls/* {
+		reverse_proxy mediamtx:8888 {
+			header_down Location ^/ /hls/
+		}
+	}
+
+	handle {
+		root * /srv/web
+		header X-Content-Type-Options nosniff
+		file_server
+	}
+}

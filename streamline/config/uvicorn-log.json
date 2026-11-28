@@ -1,0 +1,7 @@
+{
+  "version": 1,
+  "disable_existing_loggers": false,
+  "formatters": {"json": {"()": "streamline.core.logging.JsonFormatter"}},
+  "handlers": {"console": {"class": "logging.StreamHandler", "formatter": "json"}},
+  "root": {"handlers": ["console"], "level": "INFO"}
+}

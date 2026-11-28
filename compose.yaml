@@ -1,0 +1,178 @@
+name: streamline
+
+x-app: &app
+  image: streamline-app:local
+  build:
+    context: .
+    target: runtime
+  env_file: .env
+  restart: unless-stopped
+
+services:
+  caddy:
+    image: caddy:2.11.9-alpine
+    ports:
+      - "${WEB_PORT:-8080}:8080"
+    volumes:
+      - ./docker/Caddyfile:/etc/caddy/Caddyfile:ro
+      - ./web:/srv/web:ro
+    depends_on:
+      api:
+        condition: service_healthy
+      mediamtx:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    restart: unless-stopped
+
+  migrate:
+    <<: *app
+    command: ["python", "manage.py", "migrate", "--noinput"]
+    restart: "no"
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  api:
+    <<: *app
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/readyz', timeout=3)"
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  worker:
+    <<: *app
+    command: ["celery", "-A", "streamline.config", "worker", "--concurrency=2"]
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "celery -A streamline.config inspect ping -d celery@$$HOSTNAME"]
+      interval: 20s
+      timeout: 10s
+      retries: 5
+      start_period: 30s
+      start_interval: 3s
+
+  beat:
+    <<: *app
+    command: ["celery", "-A", "streamline.config", "beat", "--schedule=/tmp/celerybeat-schedule"]
+    depends_on:
+      worker:
+        condition: service_started
+      redis:
+        condition: service_healthy
+    healthcheck:
+      # The key is written by a task that beat schedules (see core/tasks.py).
+      test:
+        - CMD
+        - python
+        - -c
+        - "import os,sys,redis; sys.exit(0 if redis.from_url(os.environ['REDIS_URL']).exists('ops:beat-heartbeat') else 1)"
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 40s
+      start_interval: 3s
+
+  postgres:
+    image: postgres:18.7-alpine
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-streamline}
+      POSTGRES_USER: ${POSTGRES_USER:-streamline}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+    volumes:
+      - postgres-data:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U $$POSTGRES_USER -d $$POSTGRES_DB"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+
+  redis:
+    image: redis:8.12.0-alpine
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+
+  mediamtx:
+    # Third-party media server. Only RTMP ingest is published to the host.
+    image: bluenviron/mediamtx:1.21.4-ffmpeg
+    entrypoint: ["/bin/sh", "/scripts/run-mediamtx.sh"]
+    init: true
+    environment:
+      TINI_KILL_PROCESS_GROUP: "1"
+    ports:
+      - "${RTMP_PORT:-1935}:1935"
+    volumes:
+      - ./docker/mediamtx.yml:/mediamtx.yml:ro
+      - ./docker/run-mediamtx.sh:/scripts/run-mediamtx.sh:ro
+      - ./docker/redact.awk:/scripts/redact.awk:ro
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:9997/v3/info"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    restart: unless-stopped
+
+  broadcaster:
+    image: bluenviron/mediamtx:1.21.4-ffmpeg
+    profiles: ["dev"]
+    entrypoint: ["/bin/sh", "/scripts/broadcast.sh"]
+    init: true
+    environment:
+      TINI_KILL_PROCESS_GROUP: "1"
+      STREAM_KEY: ${STREAM_KEY:-}
+    volumes:
+      - ./docker/broadcast.sh:/scripts/broadcast.sh:ro
+      - ./docker/redact.awk:/scripts/redact.awk:ro
+    depends_on:
+      mediamtx:
+        condition: service_healthy
+
+  # Runs lint and tests against the mounted source tree.
+  tools:
+    image: streamline-tools:local
+    build:
+      context: .
+      target: dev
+    profiles: ["tools"]
+    env_file: .env
+    environment:
+      DJANGO_SETTINGS_MODULE: streamline.config.settings.test
+      # Database 15 keeps test data away from the running application.
+      REDIS_URL: redis://redis:6379/15
+      HOME: /tmp
+    volumes:
+      - .:/app
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+volumes:
+  postgres-data:
+  redis-data:

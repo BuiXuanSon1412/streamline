@@ -1,0 +1,44 @@
+[project]
+name = "streamline"
+version = "0.1.0"
+description = "A small Twitch-style live streaming platform: control plane and real-time systems."
+requires-python = ">=3.14,<3.15"
+dependencies = [
+    "django>=6.1,<6.2",
+    "djangorestframework>=3.18",
+    "drf-spectacular>=0.30",
+    "uvicorn[standard]>=0.55",
+    "psycopg[binary]>=3.3",
+    "redis>=6",
+    "celery>=5.7",
+    "packaging",  # imported by kombu's Redis transport but not declared by it
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=9",
+    "pytest-django>=4.14",
+    "ruff>=0.17",
+]
+
+[tool.uv]
+package = false
+
+[tool.ruff]
+line-length = 100
+target-version = "py314"
+extend-exclude = ["**/migrations/*"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "DJ", "DTZ", "S", "SIM"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S101", "S105", "S106"]
+"streamline/config/settings/test.py" = ["S105"]
+
+[tool.pytest.ini_options]
+DJANGO_SETTINGS_MODULE = "streamline.config.settings.test"
+testpaths = ["tests"]
+addopts = "-q --strict-markers"
+# A naive datetime reaching the ORM is a bug (see CLAUDE.md), so fail the test.
+filterwarnings = ["error:DateTimeField .* received a naive datetime:RuntimeWarning"]
