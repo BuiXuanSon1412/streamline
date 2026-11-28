@@ -10,12 +10,15 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from streamline.media.control import kick_publisher
+from streamline.presence import store as presence
 
-from .models import Channel, StreamSession
+from . import follows
+from .models import Channel, Follow, StreamSession
 from .serializers import (
     ChannelCreatedSerializer,
     ChannelCreateSerializer,
     ChannelSerializer,
+    FollowStateSerializer,
     StreamKeySerializer,
     StreamsQuerySerializer,
 )
@@ -31,6 +34,7 @@ class Conflict(exceptions.APIException):
 
 def _with_live_session(channel: Channel) -> Channel:
     channel.live_session = channel.sessions.filter(status=StreamSession.Status.LIVE).first()
+    channel.viewers = presence.count(channel.pk) if channel.live_session else 0
     return channel
 
 
@@ -100,6 +104,8 @@ class StreamKeyRotateView(APIView):
 
 
 class LiveStreamsView(APIView):
+    """Top live channels by viewers. No pagination: the ranking changes constantly."""
+
     authentication_classes = []
     permission_classes = [AllowAny]
 
@@ -107,12 +113,44 @@ class LiveStreamsView(APIView):
     def get(self, request: Request) -> Response:
         query = StreamsQuerySerializer(data=request.query_params)
         query.is_valid(raise_exception=True)
-        sessions = StreamSession.objects.filter(status=StreamSession.Status.LIVE)
-        if category := query.validated_data.get("category"):
-            sessions = sessions.filter(channel__category=category)
-        sessions = sessions.select_related("channel__owner").order_by("-started_at")
+        ranking = presence.top(
+            query.validated_data["limit"], query.validated_data.get("category", "")
+        )
+        # The database decides what is live; the ranking may be a few seconds old.
+        sessions = {
+            session.channel_id: session
+            for session in StreamSession.objects.filter(
+                status=StreamSession.Status.LIVE, channel_id__in=[pk for pk, _ in ranking]
+            ).select_related("channel__owner")
+        }
         channels = []
-        for session in sessions[: query.validated_data["limit"]]:
-            session.channel.live_session = session
-            channels.append(session.channel)
+        for channel_id, viewers in ranking:
+            if session := sessions.get(channel_id):
+                channel = session.channel
+                channel.live_session, channel.viewers = session, viewers
+                channels.append(channel)
         return Response(ChannelSerializer(channels, many=True).data)
+
+
+class FollowView(APIView):
+    def _state(self, request: Request, slug: str, change=None) -> Response:
+        channel = get_object_or_404(Channel, slug=slug)
+        if change:
+            if channel.owner_id == request.user.id:
+                raise exceptions.ValidationError({"channel": ["You cannot follow yourself."]})
+            change(request.user, channel)
+            channel.refresh_from_db(fields=["follower_count"])
+        following = Follow.objects.filter(user=request.user, channel=channel).exists()
+        return Response({"following": following, "follower_count": channel.follower_count})
+
+    @extend_schema(responses=FollowStateSerializer)
+    def get(self, request: Request, slug: str) -> Response:
+        return self._state(request, slug)
+
+    @extend_schema(request=None, responses=FollowStateSerializer)
+    def post(self, request: Request, slug: str) -> Response:
+        return self._state(request, slug, follows.follow)
+
+    @extend_schema(responses=FollowStateSerializer)
+    def delete(self, request: Request, slug: str) -> Response:
+        return self._state(request, slug, follows.unfollow)

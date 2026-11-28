@@ -30,6 +30,17 @@ const tokens = {
   },
 };
 
+// Kept in localStorage so that several tabs of one browser count as one viewer.
+function viewerId() {
+  let id = localStorage.getItem("viewer");
+  if (!id) {
+    const bytes = crypto.getRandomValues(new Uint8Array(16));
+    id = Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
+    localStorage.setItem("viewer", id);
+  }
+  return id;
+}
+
 function errorText(body, status) {
   const error = body && body.error;
   if (!error) return `Request failed (${status}).`;
@@ -101,6 +112,18 @@ function every(milliseconds, task) {
   cleanups.push(() => clearInterval(timer));
 }
 
+const unreadBadge = el("span", { className: "badge", hidden: true });
+
+function showUnread(count) {
+  unreadBadge.hidden = !count;
+  unreadBadge.textContent = String(count);
+}
+
+async function refreshUnread() {
+  if (!tokens.access) return showUnread(0);
+  showUnread((await api("notifications?limit=1", { auth: true })).unread);
+}
+
 function renderNav() {
   const links = [el("a", { href: "#/" }, "Live")];
   if (tokens.access) {
@@ -110,7 +133,10 @@ function renderNav() {
       location.hash = "#/";
       render();
     });
-    links.push(el("a", { href: "#/dashboard" }, "My channel"), logout);
+    links.push(
+      el("a", { href: "#/notifications" }, "Notifications ", unreadBadge),
+      el("a", { href: "#/dashboard" }, "My channel"),
+      logout);
   } else {
     links.push(el("a", { href: "#/login" }, "Log in"), el("a", { href: "#/register" }, "Register"));
   }
@@ -119,14 +145,26 @@ function renderNav() {
 
 /* ---------- Pages ---------- */
 
+const people = (count, word) => `${count} ${word}${count === 1 ? "" : "s"}`;
+
+let categoryFilter = "";
+
 async function liveList(id) {
   const list = el("div", { className: "cards" });
-  view.replaceChildren(el("h1", {}, "Live now"), list);
+  const filter = el("input", {
+    id: "category-filter", value: categoryFilter, maxLength: 50,
+    placeholder: "Filter by category",
+  });
+  filter.setAttribute("aria-label", "Filter by category");
   const load = async () => {
-    const streams = await api("streams?limit=60");
-    if (id !== renderId) return;
+    const wanted = categoryFilter;
+    const query = new URLSearchParams({ limit: "60" });
+    if (wanted) query.set("category", wanted);
+    const streams = await api(`streams?${query}`);
+    if (id !== renderId || wanted !== categoryFilter) return;
     if (!streams.length) {
-      list.replaceChildren(el("p", { className: "muted" }, "Nobody is live right now."));
+      list.replaceChildren(el("p", { className: "muted" },
+        wanted ? "Nobody is live in this category." : "Nobody is live right now."));
       return;
     }
     list.replaceChildren(...streams.map((channel) =>
@@ -134,8 +172,53 @@ async function liveList(id) {
         el("span", { className: "badge" }, "LIVE"),
         el("h3", {}, channel.title || channel.slug),
         el("div", { className: "muted" },
-          [channel.owner, channel.category].filter(Boolean).join(" · ")))));
+          [channel.owner, channel.category].filter(Boolean).join(" · ")),
+        el("div", {}, people(channel.viewers, "viewer")))));
   };
+  filter.addEventListener("input", () => {
+    categoryFilter = filter.value.trim();
+    load().catch(() => {});
+  });
+  view.replaceChildren(el("h1", {}, "Live now"), el("p", {}, filter), list);
+  await load();
+  every(5000, load);
+}
+
+async function notificationsPage(id) {
+  if (!tokens.access) {
+    location.hash = "#/login";
+    return;
+  }
+  const list = el("div", { className: "cards single" });
+  const markRead = async (body) => {
+    const result = await api("notifications/read", { method: "POST", body, auth: true });
+    showUnread(result.unread);
+  };
+  const load = async () => {
+    const data = await api("notifications", { auth: true });
+    if (id !== renderId) return;
+    showUnread(data.unread);
+    if (!data.results.length) {
+      list.replaceChildren(el("p", { className: "muted" },
+        "Nothing yet. Follow a channel to hear when it goes live."));
+      return;
+    }
+    list.replaceChildren(...data.results.map((item) => {
+      const link = el("a", {
+        className: item.read_at ? "card muted" : "card unread",
+        href: `#/c/${item.channel}`,
+      },
+        el("strong", {}, `${item.channel_title || item.channel} went live`),
+        el("div", { className: "muted" }, new Date(item.created_at).toLocaleString()));
+      link.addEventListener("click", () => {
+        if (!item.read_at) markRead({ ids: [item.id] }).catch(() => {});
+      });
+      return link;
+    }));
+  };
+  const all = el("button", { type: "button", id: "read-all" }, "Mark all as read");
+  all.addEventListener("click", () => markRead({}).then(load).catch(() => {}));
+  view.replaceChildren(el("h1", {}, "Notifications"), el("p", {}, all), list);
   await load();
   every(5000, load);
 }
@@ -192,8 +275,8 @@ async function dashboard(id) {
   if (!me.channel) {
     view.replaceChildren(el("h1", {}, "Create your channel"), form(
       [
-        { name: "slug", label: "Address (lowercase letters, digits, hyphens)", required: true,
-          pattern: "[a-z0-9][a-z0-9\\-]{2,29}" },
+        { name: "slug", required: true, pattern: "[a-z0-9][a-z0-9\\-]{2,29}",
+          label: "Channel name, used in your link (lowercase letters, digits, hyphens)" },
         { name: "title", label: "Title", maxLength: 140 },
         { name: "category", label: "Category", maxLength: 50 },
       ],
@@ -245,7 +328,9 @@ async function showChannelSettings(slug, secret, id) {
 async function channelPage(id, slug) {
   const title = el("h1", {});
   const details = el("p", { className: "muted" });
-  const status = el("p", {});
+  const status = el("p", { id: "status" });
+  const audience = el("p", { id: "audience" });
+  const followButton = el("button", { type: "button", id: "follow", hidden: true });
   const video = el("video", { controls: true, muted: true, autoplay: true, playsInline: true });
   let player = null;
   let playing = null;
@@ -277,9 +362,51 @@ async function channelPage(id, slug) {
     video.play().catch(() => {});
   };
 
+  const path = `channels/${encodeURIComponent(slug)}`;
+  let following = false;
+  let isLive = false;
+  let viewers = 0;
+  let followers = 0;
+  const showAudience = () => {
+    audience.textContent = [
+      isLive ? people(viewers, "viewer") : "", people(followers, "follower"),
+    ].filter(Boolean).join(" · ");
+  };
+  const showFollowState = (state) => {
+    following = state.following;
+    followers = state.follower_count;
+    followButton.textContent = following ? "Unfollow" : "Follow";
+    followButton.hidden = false;
+    showAudience();
+  };
+  followButton.addEventListener("click", async () => {
+    followButton.disabled = true;
+    try {
+      showFollowState(await api(`${path}/follow`,
+        { method: following ? "DELETE" : "POST", auth: true }));
+    } catch (error) {
+      status.textContent = error.message;
+    } finally {
+      followButton.disabled = false;
+    }
+  });
+  const heartbeat = async () => {
+    if (!isLive) return;
+    const result = await api(`${path}/heartbeat`,
+      { method: "POST", body: { session_id: viewerId() }, auth: Boolean(tokens.access) });
+    viewers = result.viewers;
+    showAudience();
+  };
+
   const load = async () => {
-    const channel = await api(`channels/${encodeURIComponent(slug)}`);
+    const channel = await api(path);
     if (id !== renderId) return;
+    const wentLive = channel.is_live && !isLive;
+    isLive = channel.is_live;
+    viewers = channel.viewers;
+    followers = channel.follower_count;
+    showAudience();
+    if (wentLive) heartbeat().catch(() => {});
     title.textContent = channel.title || channel.slug;
     details.textContent = [channel.owner, channel.category].filter(Boolean).join(" · ");
     status.textContent = channel.is_live ? "Live" : "Offline. This page updates by itself.";
@@ -287,9 +414,16 @@ async function channelPage(id, slug) {
     else stop();
   };
 
-  view.replaceChildren(title, details, video, status);
+  view.replaceChildren(title, details, video, status, audience, followButton);
   await load();
   every(3000, load);
+  every(15000, heartbeat);
+  if (tokens.access) {
+    const me = await api("auth/me", { auth: true });
+    if (id === renderId && me.channel !== slug) {
+      showFollowState(await api(`${path}/follow`, { auth: true }));
+    }
+  }
 }
 
 /* ---------- Router ---------- */
@@ -299,12 +433,14 @@ async function render() {
   cleanups = [];
   const id = ++renderId;
   renderNav();
+  refreshUnread().catch(() => {});
   const [, page, argument] = location.hash.split("/");
   try {
     if (!page) await liveList(id);
     else if (page === "login") login();
     else if (page === "register") register();
     else if (page === "dashboard") await dashboard(id);
+    else if (page === "notifications") await notificationsPage(id);
     else if (page === "c" && argument) await channelPage(id, argument);
     else view.replaceChildren(el("p", {}, "Page not found."));
   } catch (error) {
@@ -312,5 +448,6 @@ async function render() {
   }
 }
 
+setInterval(() => refreshUnread().catch(() => {}), 10000);
 window.addEventListener("hashchange", render);
 render();

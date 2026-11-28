@@ -29,22 +29,24 @@ stop_broadcaster() {
 cleanup() {
 	docker container rm --force "$BROADCASTER" >/dev/null 2>&1 || true
 	docker compose exec -T api python manage.py shell -v 0 -c \
-		"from streamline.accounts.models import User; User.objects.filter(username='$SLUG').delete()" ||
+		"from streamline.accounts.models import User; User.objects.filter(username__in=['$SLUG', '$SLUG-fan']).delete()" ||
 		echo "  e2e: could not delete test user $SLUG" >&2
 }
 
 docker compose --profile tools build --quiet tools
 trap cleanup EXIT
 
-KEY=$(step setup "$SLUG")
+setup=$(step setup "$SLUG")
+KEY=${setup%% *}
+FAN_PASSWORD=${setup#* }
 
 start_broadcaster
-STARTED_AT=$(step live "$SLUG")
+STARTED_AT=$(step live "$SLUG" "$FAN_PASSWORD")
 
 echo "  e2e: dropping the broadcaster and reconnecting within the grace period" >&2
 stop_broadcaster
 start_broadcaster
-step resumed "$SLUG" "$STARTED_AT"
+step resumed "$SLUG" "$STARTED_AT" "$FAN_PASSWORD"
 
 echo "  e2e: stopping the broadcaster for good" >&2
 stop_broadcaster

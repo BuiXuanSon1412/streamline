@@ -19,6 +19,7 @@ class Channel(models.Model):
     title = models.CharField(max_length=140, blank=True)
     category = models.CharField(max_length=50, blank=True)
     stream_key_hash = models.CharField(max_length=64, unique=True)
+    follower_count = models.PositiveIntegerField(default=0)
     created_at = models.DateTimeField(auto_now_add=True)
 
     def __str__(self) -> str:
@@ -60,3 +61,19 @@ class StreamSession(models.Model):
 
     def __str__(self) -> str:
         return f"{self.channel_id}:{self.status}:{self.pk}"
+
+
+class Follow(models.Model):
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="follows"
+    )
+    channel = models.ForeignKey(Channel, on_delete=models.CASCADE, related_name="follows")
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["user", "channel"], name="one_follow_per_channel")
+        ]
+
+    def __str__(self) -> str:
+        return f"{self.user_id}->{self.channel_id}"

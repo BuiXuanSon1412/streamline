@@ -59,13 +59,14 @@ def test_invalid_slugs_are_rejected(client_for, django_user_model, slug):
     assert "slug" in response.json()["error"]["details"]
 
 
-def test_playback_url_only_while_live(api, make_channel):
+def test_playback_url_only_while_live(api, make_channel, django_capture_on_commit_callbacks):
     channel, _ = make_channel(title="Show", category="music")
     offline = api.get("/api/v1/channels/alice").json()
     assert (offline["is_live"], offline["playback_url"]) == (False, None)
     assert api.get("/api/v1/streams").json() == []
 
-    lifecycle.stream_ready(channel, "conn-1")
+    with django_capture_on_commit_callbacks(execute=True):
+        lifecycle.stream_ready(channel, "conn-1")
     live = api.get("/api/v1/channels/alice").json()
     assert live["is_live"] is True
     assert live["playback_url"] == "/hls/live/alice/index.m3u8"

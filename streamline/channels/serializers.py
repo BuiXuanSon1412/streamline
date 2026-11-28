@@ -11,17 +11,28 @@ def playback_url(slug: str) -> str:
 
 
 class ChannelSerializer(serializers.ModelSerializer):
-    """Public view of a channel. Expects `live_session` to be set on the instance."""
+    """Public view of a channel. Expects `live_session` and `viewers` set on the instance."""
 
     owner = serializers.CharField(source="owner.username", read_only=True)
     is_live = serializers.SerializerMethodField()
     started_at = serializers.SerializerMethodField()
     playback_url = serializers.SerializerMethodField()
+    viewers = serializers.IntegerField(read_only=True)
 
     class Meta:
         model = Channel
-        fields = ["slug", "title", "category", "owner", "is_live", "started_at", "playback_url"]
-        read_only_fields = ["slug"]
+        fields = [
+            "slug",
+            "title",
+            "category",
+            "owner",
+            "is_live",
+            "started_at",
+            "playback_url",
+            "viewers",
+            "follower_count",
+        ]
+        read_only_fields = ["slug", "follower_count"]
 
     def get_is_live(self, channel: Channel) -> bool:
         return channel.live_session is not None
@@ -60,3 +71,8 @@ class ChannelCreatedSerializer(ChannelCreateSerializer, StreamKeySerializer):
 class StreamsQuerySerializer(serializers.Serializer):
     category = serializers.CharField(required=False, max_length=50)
     limit = serializers.IntegerField(required=False, default=24, min_value=1, max_value=100)
+
+
+class FollowStateSerializer(serializers.Serializer):
+    following = serializers.BooleanField()
+    follower_count = serializers.IntegerField()

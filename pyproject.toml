@@ -41,5 +41,5 @@ select = ["E", "F", "W", "I", "B", "UP", "DJ", "DTZ", "S", "SIM"]
 DJANGO_SETTINGS_MODULE = "streamline.config.settings.test"
 testpaths = ["tests"]
 addopts = "-q --strict-markers"
-# A naive datetime reaching the ORM is a bug (see CLAUDE.md), so fail the test.
+# A naive datetime reaching the ORM is a bug, so fail the test.
 filterwarnings = ["error:DateTimeField .* received a naive datetime:RuntimeWarning"]

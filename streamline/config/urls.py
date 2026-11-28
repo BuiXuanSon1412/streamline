@@ -6,6 +6,8 @@ from streamline.core import errors, views
 api_v1 = [
     path("", include("streamline.accounts.urls")),
     path("", include("streamline.channels.urls")),
+    path("", include("streamline.presence.urls")),
+    path("", include("streamline.notifications.urls")),
 ]
 
 urlpatterns = [

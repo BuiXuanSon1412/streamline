@@ -45,4 +45,4 @@ e2e: up
 	sh e2e/run.sh
 
 verify seed demo loadtest:
-	@echo "'make $@' is not implemented yet; see PROGRESS.md" >&2; exit 1
+	@echo "'make $@' is not implemented yet" >&2; exit 1

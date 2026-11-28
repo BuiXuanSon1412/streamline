@@ -19,6 +19,8 @@ INSTALLED_APPS = [
     "streamline.accounts",
     "streamline.channels",
     "streamline.media",
+    "streamline.presence",
+    "streamline.notifications",
 ]
 
 MIDDLEWARE = [
@@ -108,8 +110,15 @@ CELERY_TASK_ACKS_LATE = True
 CELERY_TIMEZONE = "UTC"
 CELERY_WORKER_HIJACK_ROOT_LOGGER = False
 CELERY_BROKER_CONNECTION_RETRY_ON_STARTUP = True
+# Tasks of a worker that died are redelivered after this long (Redis broker).
+CELERY_BROKER_TRANSPORT_OPTIONS = {"visibility_timeout": 300}
 CELERY_BEAT_SCHEDULE = {
     "beat-heartbeat": {"task": "streamline.core.tasks.beat_heartbeat", "schedule": 10.0},
+    "recompute-presence": {
+        "task": "streamline.presence.tasks.recompute_presence",
+        "schedule": 5.0,
+        "options": {"expires": 4},
+    },
     "reconcile-streams": {
         "task": "streamline.media.tasks.reconcile_streams",
         "schedule": 15.0,

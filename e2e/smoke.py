@@ -83,33 +83,81 @@ def wait_until_playable(slug: str, timeout: float) -> dict:
     fail(f"channel {slug} was not live and playable within {timeout:.0f}s")
 
 
+def sign_up(username: str, password: str) -> str:
+    credentials = {"username": username, "password": password}
+    expect(request("/api/v1/auth/register", credentials)[0], 201, "register")
+    return log_in(username, password)
+
+
+def log_in(username: str, password: str) -> str:
+    status, body, _ = request("/api/v1/auth/token", {"username": username, "password": password})
+    expect(status, 200, "token")
+    return json.loads(body)["access"]
+
+
+def notifications_for(slug: str, password: str) -> list[dict]:
+    token = log_in(f"{slug}-fan", password)
+    status, body, _ = request("/api/v1/notifications", token=token)
+    expect(status, 200, "list notifications")
+    return [item for item in json.loads(body)["results"] if item["channel"] == slug]
+
+
+def check_notified_once(slug: str, password: str) -> None:
+    deadline = time.monotonic() + 15
+    while not (found := notifications_for(slug, password)):
+        if time.monotonic() > deadline:
+            fail("the follower was not notified")
+        time.sleep(1)
+    if len(found) != 1:
+        fail(f"expected one notification, found {len(found)}")
+
+
+def check_viewers(slug: str, password: str) -> None:
+    """Two anonymous browsers (one with two tabs) and the follower: three viewers."""
+    token = log_in(f"{slug}-fan", password)
+    path = f"/api/v1/channels/{slug}/heartbeat"
+    for session_id in ("e2e-browser-aaaaaaaa", "e2e-browser-aaaaaaaa", "e2e-browser-bbbbbbbb"):
+        expect(request(path, {"session_id": session_id})[0], 200, "heartbeat")
+    expect(request(path, {}, token)[0], 200, "signed-in heartbeat")
+    deadline = time.monotonic() + 15
+    while time.monotonic() < deadline:
+        listed = {c["slug"]: c["viewers"] for c in get_json("/api/v1/streams?category=e2e")}
+        if listed.get(slug) == 3 and get_json(f"/api/v1/channels/{slug}")["viewers"] == 3:
+            log("3 viewers counted; the live list shows them")
+            return
+        time.sleep(1)
+    fail(f"expected 3 viewers in the live list, got {listed.get(slug)}")
+
+
 def setup(slug: str) -> None:
     expect(request("/internal/media/auth", {}, method="POST")[0], 404, "/internal via proxy")
     expect(request("/hls/ingest/anything/index.m3u8")[0], 404, "/hls/ingest via proxy")
 
-    credentials = {"username": slug, "password": secrets.token_urlsafe(24)}
-    expect(request("/api/v1/auth/register", credentials)[0], 201, "register")
-    status, body, _ = request("/api/v1/auth/token", credentials)
-    expect(status, 200, "token")
-    token = json.loads(body)["access"]
+    token = sign_up(slug, secrets.token_urlsafe(24))
     status, body, _ = request(
         "/api/v1/channels", {"slug": slug, "title": "e2e", "category": "e2e"}, token
     )
     expect(status, 201, "create channel")
     if get_json(f"/api/v1/channels/{slug}")["is_live"]:
         fail("a new channel must not be live")
-    log(f"created channel {slug}")
-    print(json.loads(body)["stream_key"])
+    password = secrets.token_urlsafe(24)
+    fan = sign_up(f"{slug}-fan", password)
+    expect(request(f"/api/v1/channels/{slug}/follow", token=fan, method="POST")[0], 200, "follow")
+    log(f"created channel {slug} with one follower")
+    print(json.loads(body)["stream_key"], password)
 
 
-def live(slug: str) -> None:
+def live(slug: str, password: str) -> None:
     channel = wait_until_playable(slug, 30)
     if slug not in [item["slug"] for item in get_json("/api/v1/streams?category=e2e")]:
         fail("live channel is missing from /api/v1/streams")
+    check_viewers(slug, password)
+    check_notified_once(slug, password)
+    log("the follower was notified once")
     print(channel["started_at"])
 
 
-def resumed(slug: str, started_at: str) -> None:
+def resumed(slug: str, started_at: str, password: str) -> None:
     wait_until_playable(slug, 30)
     # Outlive the grace period of the earlier disconnect: its end task must not fire.
     deadline = time.monotonic() + GRACE + 5
@@ -118,7 +166,8 @@ def resumed(slug: str, started_at: str) -> None:
         if not channel["is_live"] or channel["started_at"] != started_at:
             fail("the reconnect did not resume the same session")
         time.sleep(3)
-    log("brief reconnect kept the same session")
+    check_notified_once(slug, password)
+    log("brief reconnect kept the same session and sent no second notification")
 
 
 def ended(slug: str) -> None:
