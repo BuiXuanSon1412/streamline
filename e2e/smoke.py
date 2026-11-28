@@ -1,0 +1,143 @@
+"""End-to-end checks, run inside the compose network and through the reverse proxy.
+
+Standard library only. e2e/run.sh starts and stops the broadcaster between steps.
+Progress goes to stderr; stdout carries only the value the shell script needs.
+"""
+
+import json
+import secrets
+import sys
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from http.cookiejar import CookieJar
+
+BASE = "http://caddy:8080"
+HOST = "localhost:8080"  # what a browser on the host would send
+GRACE = 30
+
+opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(CookieJar()))
+
+
+def log(message: str) -> None:
+    print(f"  e2e: {message}", file=sys.stderr, flush=True)
+
+
+def fail(message: str) -> None:
+    sys.exit(f"  e2e FAILED: {message}")
+
+
+def request(path: str, body: dict | None = None, token: str = "", method: str = ""):
+    """Return (status, body bytes, final URL)."""
+    headers = {"Host": HOST, "Content-Type": "application/json"}
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    data = None if body is None else json.dumps(body).encode()
+    req = urllib.request.Request(  # noqa: S310
+        urllib.parse.urljoin(BASE, path), data=data, headers=headers, method=method or None
+    )
+    try:
+        with opener.open(req, timeout=10) as response:
+            return response.status, response.read(), response.url
+    except urllib.error.HTTPError as error:
+        return error.code, error.read(), error.url
+
+
+def get_json(path: str) -> dict:
+    status, body, _ = request(path)
+    if status != 200:
+        fail(f"GET {path} returned {status}")
+    return json.loads(body)
+
+
+def expect(status: int, wanted: int, what: str) -> None:
+    if status != wanted:
+        fail(f"{what}: expected HTTP {wanted}, got {status}")
+
+
+def playable(playback_url: str) -> bool:
+    """Follow the master playlist down to one media segment, like a player would."""
+    url = playback_url
+    for _ in range(3):
+        status, body, final_url = request(url)
+        if status != 200:
+            return False
+        if not body.startswith(b"#EXTM3U"):
+            return len(body) > 0 and url != playback_url
+        entries = [line for line in body.decode().splitlines() if line and line[0] != "#"]
+        if not entries:
+            return False
+        url = urllib.parse.urljoin(final_url, entries[-1])
+    return False
+
+
+def wait_until_playable(slug: str, timeout: float) -> dict:
+    started = time.monotonic()
+    while time.monotonic() - started < timeout:
+        channel = get_json(f"/api/v1/channels/{slug}")
+        if channel["is_live"] and playable(channel["playback_url"]):
+            log(f"live and playable through the proxy after {time.monotonic() - started:.1f}s")
+            return channel
+        time.sleep(1)
+    fail(f"channel {slug} was not live and playable within {timeout:.0f}s")
+
+
+def setup(slug: str) -> None:
+    expect(request("/internal/media/auth", {}, method="POST")[0], 404, "/internal via proxy")
+    expect(request("/hls/ingest/anything/index.m3u8")[0], 404, "/hls/ingest via proxy")
+
+    credentials = {"username": slug, "password": secrets.token_urlsafe(24)}
+    expect(request("/api/v1/auth/register", credentials)[0], 201, "register")
+    status, body, _ = request("/api/v1/auth/token", credentials)
+    expect(status, 200, "token")
+    token = json.loads(body)["access"]
+    status, body, _ = request(
+        "/api/v1/channels", {"slug": slug, "title": "e2e", "category": "e2e"}, token
+    )
+    expect(status, 201, "create channel")
+    if get_json(f"/api/v1/channels/{slug}")["is_live"]:
+        fail("a new channel must not be live")
+    log(f"created channel {slug}")
+    print(json.loads(body)["stream_key"])
+
+
+def live(slug: str) -> None:
+    channel = wait_until_playable(slug, 30)
+    if slug not in [item["slug"] for item in get_json("/api/v1/streams?category=e2e")]:
+        fail("live channel is missing from /api/v1/streams")
+    print(channel["started_at"])
+
+
+def resumed(slug: str, started_at: str) -> None:
+    wait_until_playable(slug, 30)
+    # Outlive the grace period of the earlier disconnect: its end task must not fire.
+    deadline = time.monotonic() + GRACE + 5
+    while time.monotonic() < deadline:
+        channel = get_json(f"/api/v1/channels/{slug}")
+        if not channel["is_live"] or channel["started_at"] != started_at:
+            fail("the reconnect did not resume the same session")
+        time.sleep(3)
+    log("brief reconnect kept the same session")
+
+
+def ended(slug: str) -> None:
+    stopped = time.monotonic()
+    while time.monotonic() - stopped < GRACE + 30:
+        channel = get_json(f"/api/v1/channels/{slug}")
+        elapsed = time.monotonic() - stopped
+        if not channel["is_live"]:
+            # A few seconds of slack: the clock here starts after the broadcaster stopped.
+            if elapsed < GRACE - 5:
+                fail(f"session ended after only {elapsed:.0f}s, before the grace period")
+            if channel["playback_url"] is not None:
+                fail("an offline channel still exposes a playback URL")
+            log(f"session ended {elapsed:.0f}s after the broadcaster stopped")
+            return
+        time.sleep(2)
+    fail("session did not end after the broadcaster stopped")
+
+
+if __name__ == "__main__":
+    step, *args = sys.argv[1:]
+    {"setup": setup, "live": live, "resumed": resumed, "ended": ended}[step](*args)

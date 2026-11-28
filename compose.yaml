@@ -124,14 +124,21 @@ services:
     init: true
     environment:
       TINI_KILL_PROCESS_GROUP: "1"
+      INTERNAL_SECRET: ${INTERNAL_SECRET:?set INTERNAL_SECRET in .env}
+      RELAY_PASSWORD: ${RELAY_PASSWORD:?set RELAY_PASSWORD in .env}
+      API_URL: http://api:8000
+      MTX_AUTHHTTPADDRESS: http://mediamtx:${INTERNAL_SECRET}@api:8000/internal/media/auth
     ports:
       - "${RTMP_PORT:-1935}:1935"
     volumes:
       - ./docker/mediamtx.yml:/mediamtx.yml:ro
+      - ./docker/on-available.sh:/scripts/on-available.sh:ro
+      - ./docker/on-unavailable.sh:/scripts/on-unavailable.sh:ro
       - ./docker/run-mediamtx.sh:/scripts/run-mediamtx.sh:ro
       - ./docker/redact.awk:/scripts/redact.awk:ro
     healthcheck:
-      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:9997/v3/info"]
+      # The Control API needs the application to authorise it, so only check the listener.
+      test: ["CMD-SHELL", "netstat -ltn | grep -q ':1935 '"]
       interval: 5s
       timeout: 3s
       retries: 10

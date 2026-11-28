@@ -17,6 +17,8 @@ INSTALLED_APPS = [
     "drf_spectacular",
     "streamline.core",
     "streamline.accounts",
+    "streamline.channels",
+    "streamline.media",
 ]
 
 MIDDLEWARE = [
@@ -67,12 +69,38 @@ REST_FRAMEWORK = {
     "DEFAULT_PARSER_CLASSES": ["rest_framework.parsers.JSONParser"],
     "DEFAULT_SCHEMA_CLASS": "drf_spectacular.openapi.AutoSchema",
     "EXCEPTION_HANDLER": "streamline.core.errors.exception_handler",
+    "DEFAULT_AUTHENTICATION_CLASSES": ["rest_framework_simplejwt.authentication.JWTAuthentication"],
+    "DEFAULT_PERMISSION_CLASSES": ["rest_framework.permissions.IsAuthenticated"],
+    "DEFAULT_THROTTLE_CLASSES": [
+        "rest_framework.throttling.AnonRateThrottle",
+        "rest_framework.throttling.UserRateThrottle",
+    ],
+    "DEFAULT_THROTTLE_RATES": {
+        "anon": env("THROTTLE_ANON", "600/min"),
+        "user": env("THROTTLE_USER", "1200/min"),
+        "auth": env("THROTTLE_AUTH", "30/min"),
+    },
+    # Caddy is the single proxy in front of the API: trust only the address it appends.
+    "NUM_PROXIES": 1,
 }
 SPECTACULAR_SETTINGS = {
     "TITLE": "Streamline API",
     "VERSION": "1",
     "SERVE_INCLUDE_SCHEMA": False,
 }
+
+CACHES = {
+    "default": {"BACKEND": "django.core.cache.backends.redis.RedisCache", "LOCATION": REDIS_URL}
+}
+
+# Media server integration. The secrets travel inside URLs, so they must be URL-safe.
+INTERNAL_SECRET = env("INTERNAL_SECRET")
+RELAY_USER = "relay"
+RELAY_PASSWORD = env("RELAY_PASSWORD")
+CONTROL_API_USER = "control"
+CONTROL_API_PASSWORD = env("CONTROL_API_PASSWORD")
+MEDIAMTX_API_URL = env("MEDIAMTX_API_URL", "http://mediamtx:9997")
+STREAM_RECONNECT_GRACE_SECONDS = int(env("STREAM_RECONNECT_GRACE_SECONDS", "30"))
 
 CELERY_BROKER_URL = REDIS_URL
 CELERY_TASK_IGNORE_RESULT = True
@@ -82,6 +110,11 @@ CELERY_WORKER_HIJACK_ROOT_LOGGER = False
 CELERY_BROKER_CONNECTION_RETRY_ON_STARTUP = True
 CELERY_BEAT_SCHEDULE = {
     "beat-heartbeat": {"task": "streamline.core.tasks.beat_heartbeat", "schedule": 10.0},
+    "reconcile-streams": {
+        "task": "streamline.media.tasks.reconcile_streams",
+        "schedule": 15.0,
+        "options": {"expires": 14},
+    },
 }
 
 LOGGING = {
@@ -92,7 +125,7 @@ LOGGING = {
     "root": {"handlers": ["console"], "level": env("LOG_LEVEL", "INFO")},
     "loggers": {
         name: {"handlers": ["console"], "level": env("LOG_LEVEL", "INFO"), "propagate": False}
-        for name in ("django", "uvicorn", "celery")
+        for name in ("django", "uvicorn", "celery", "streamline")
     }
     # Off for good: it logs query strings. RequestIdMiddleware logs paths only. Listed here
     # because configuring "uvicorn" would otherwise undo uvicorn's --no-access-log.
