@@ -30,4 +30,4 @@ COPY manage.py ./
 COPY streamline ./streamline
 USER app
 EXPOSE 8000
-CMD ["sh", "-c", "exec uvicorn streamline.config.asgi:application --host 0.0.0.0 --port 8000 --workers ${API_WORKERS:-2} --no-access-log --log-config /app/streamline/config/uvicorn-log.json"]
+CMD ["sh", "-c", "exec uvicorn streamline.config.asgi:application --host 0.0.0.0 --port 8000 --workers ${API_WORKERS:-2} --no-access-log --ws-max-size 16384 --log-config /app/streamline/config/uvicorn-log.json"]

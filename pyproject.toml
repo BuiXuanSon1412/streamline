@@ -12,12 +12,16 @@ dependencies = [
     "psycopg[binary]>=3.3",
     "redis>=6",
     "celery>=5.7",
+    "channels>=4.3",
+    "channels-redis>=4.3",
     "packaging",  # imported by kombu's Redis transport but not declared by it
 ]
 
 [dependency-groups]
 dev = [
+    "daphne>=4.2",  # channels.testing imports it
     "pytest>=9",
+    "pytest-asyncio>=1.5",
     "pytest-django>=4.14",
     "ruff>=0.17",
 ]
@@ -41,5 +45,7 @@ select = ["E", "F", "W", "I", "B", "UP", "DJ", "DTZ", "S", "SIM"]
 DJANGO_SETTINGS_MODULE = "streamline.config.settings.test"
 testpaths = ["tests"]
 addopts = "-q --strict-markers"
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
 # A naive datetime reaching the ORM is a bug, so fail the test.
 filterwarnings = ["error:DateTimeField .* received a naive datetime:RuntimeWarning"]

@@ -31,6 +31,8 @@ class ChannelSerializer(serializers.ModelSerializer):
             "playback_url",
             "viewers",
             "follower_count",
+            "slow_mode_seconds",
+            "followers_only",
         ]
         read_only_fields = ["slug", "follower_count"]
 

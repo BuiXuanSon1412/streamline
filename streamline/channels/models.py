@@ -1,5 +1,5 @@
 from django.conf import settings
-from django.core.validators import RegexValidator
+from django.core.validators import MaxValueValidator, RegexValidator
 from django.db import models
 
 from .keys import generate_stream_key, hash_stream_key
@@ -20,6 +20,10 @@ class Channel(models.Model):
     category = models.CharField(max_length=50, blank=True)
     stream_key_hash = models.CharField(max_length=64, unique=True)
     follower_count = models.PositiveIntegerField(default=0)
+    slow_mode_seconds = models.PositiveSmallIntegerField(
+        default=0, validators=[MaxValueValidator(600)]
+    )
+    followers_only = models.BooleanField(default=False)
     created_at = models.DateTimeField(auto_now_add=True)
 
     def __str__(self) -> str:

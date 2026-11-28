@@ -8,6 +8,7 @@ api_v1 = [
     path("", include("streamline.channels.urls")),
     path("", include("streamline.presence.urls")),
     path("", include("streamline.notifications.urls")),
+    path("", include("streamline.chat.urls")),
 ]
 
 urlpatterns = [

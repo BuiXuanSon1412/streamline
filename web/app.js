@@ -49,6 +49,17 @@ function errorText(body, status) {
   return details.length ? details.join("\n") : error.message;
 }
 
+async function renewTokens() {
+  if (!tokens.refresh) return false;
+  const response = await fetch("/api/v1/auth/refresh", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ refresh: tokens.refresh }),
+  });
+  if (response.ok) tokens.save(await response.json());
+  return response.ok;
+}
+
 async function api(path, { method = "GET", body, auth = false, retried = false } = {}) {
   const headers = {};
   if (body !== undefined) headers["Content-Type"] = "application/json";
@@ -59,15 +70,7 @@ async function api(path, { method = "GET", body, auth = false, retried = false }
     body: body === undefined ? undefined : JSON.stringify(body),
   });
   if (response.status === 401 && auth && !retried && tokens.refresh) {
-    const renewed = await fetch("/api/v1/auth/refresh", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ refresh: tokens.refresh }),
-    });
-    if (renewed.ok) {
-      tokens.save(await renewed.json());
-      return api(path, { method, body, auth, retried: true });
-    }
+    if (await renewTokens()) return api(path, { method, body, auth, retried: true });
     tokens.clear();
     renderNav();
   }
@@ -414,7 +417,11 @@ async function channelPage(id, slug) {
     else stop();
   };
 
-  view.replaceChildren(title, details, video, status, audience, followButton);
+  const chat = chatPanel(slug);
+  cleanups.push(chat.dispose);
+  view.replaceChildren(el("div", { className: "stage" },
+    el("div", {}, title, details, video, status, audience, followButton),
+    chat.node));
   await load();
   every(3000, load);
   every(15000, heartbeat);

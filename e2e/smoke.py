@@ -1,9 +1,10 @@
 """End-to-end checks, run inside the compose network and through the reverse proxy.
 
-Standard library only. e2e/run.sh starts and stops the broadcaster between steps.
+Standard library plus `websockets`. e2e/run.sh starts and stops the broadcaster between steps.
 Progress goes to stderr; stdout carries only the value the shell script needs.
 """
 
+import contextlib
 import json
 import secrets
 import sys
@@ -12,6 +13,8 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from http.cookiejar import CookieJar
+
+from websockets.sync.client import connect as ws_connect
 
 BASE = "http://caddy:8080"
 HOST = "localhost:8080"  # what a browser on the host would send
@@ -129,6 +132,42 @@ def check_viewers(slug: str, password: str) -> None:
     fail(f"expected 3 viewers in the live list, got {listed.get(slug)}")
 
 
+def check_chat(slug: str, password: str) -> None:
+    """Through the proxy: several sockets (spread over the API processes) see the same."""
+    token = log_in(f"{slug}-fan", password)
+    url = f"ws://caddy:8080/ws/chat/{slug}/"
+
+    def receive(socket) -> dict:
+        return json.loads(socket.recv(timeout=10))
+
+    with contextlib.ExitStack() as stack:  # closes every socket on the way out
+        sockets = [stack.enter_context(ws_connect(url, open_timeout=10)) for _ in range(6)]
+        for socket in sockets:
+            socket.send(json.dumps({"type": "ping"}))
+            if receive(socket).get("code") != "pong":
+                fail("chat did not answer a ping")
+        sockets[1].send(json.dumps({"type": "msg", "text": "anonymous"}))
+        if receive(sockets[1]).get("code") != "auth_required":
+            fail("an anonymous connection could send")
+        time.sleep(12)  # quiet sockets must survive longer than any internal timeout
+        sender = sockets[0]
+        sender.send(json.dumps({"type": "auth", "token": token}))
+        if receive(sender).get("code") != "authenticated":
+            fail("chat authentication failed")
+        texts = [f"message {number}" for number in range(5)]
+        for text in texts:
+            sender.send(json.dumps({"type": "msg", "text": text}))
+        seen = [[receive(socket) for _ in texts] for socket in sockets]
+    if any(frames != seen[0] for frames in seen):
+        fail("sockets saw different messages or a different order")
+    if [frame.get("text") for frame in seen[0]] != texts:
+        fail("chat messages are missing or out of order")
+    history = get_json(f"/api/v1/channels/{slug}/chat?limit=5")
+    if [item["id"] for item in history] != [frame["id"] for frame in seen[0]]:
+        fail("chat history does not match what was delivered")
+    log("chat: 6 idle sockets received the same 5 messages in order; history matches")
+
+
 def setup(slug: str) -> None:
     expect(request("/internal/media/auth", {}, method="POST")[0], 404, "/internal via proxy")
     expect(request("/hls/ingest/anything/index.m3u8")[0], 404, "/hls/ingest via proxy")
@@ -154,6 +193,7 @@ def live(slug: str, password: str) -> None:
     check_viewers(slug, password)
     check_notified_once(slug, password)
     log("the follower was notified once")
+    check_chat(slug, password)
     print(channel["started_at"])
 
 

@@ -3,7 +3,8 @@
 set -eu
 cd "$(dirname "$0")/.."
 
-SLUG="e2e-$(date +%s)"
+STARTED=$(date +%s)
+SLUG="e2e-$STARTED"
 BROADCASTER=streamline-e2e-broadcaster
 
 step() {
@@ -58,4 +59,11 @@ if [ "$matches" != 0 ]; then
 	exit 1
 fi
 echo "  e2e: stream key found in no service log" >&2
+
+errors=$(docker compose logs --no-color --since "$STARTED" api worker beat 2>&1 |
+	grep -cE '"level": "(ERROR|CRITICAL)"' || true)
+if [ "$errors" != 0 ]; then
+	echo "  e2e FAILED: $errors error lines in the application logs during this run" >&2
+	exit 1
+fi
 echo "e2e PASSED"

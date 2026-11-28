@@ -21,6 +21,7 @@ INSTALLED_APPS = [
     "streamline.media",
     "streamline.presence",
     "streamline.notifications",
+    "streamline.chat",
 ]
 
 MIDDLEWARE = [
@@ -94,6 +95,25 @@ SPECTACULAR_SETTINGS = {
 CACHES = {
     "default": {"BACKEND": "django.core.cache.backends.redis.RedisCache", "LOCATION": REDIS_URL}
 }
+
+# "channels" here is the Django Channels library; it is not in INSTALLED_APPS.
+CHANNEL_LAYERS = {
+    "default": {
+        "BACKEND": "channels_redis.core.RedisChannelLayer",
+        "CONFIG": {
+            # The layer blocks on Redis for 5 s at a time, and redis-py's default socket
+            # timeout is also 5 s: an idle connection would fail. Allow well over that.
+            "hosts": [{"address": REDIS_URL, "socket_timeout": 20, "socket_connect_timeout": 3}],
+            # Capacity is per process for all its sockets together, so far above the default.
+            "capacity": 10_000,
+            "expiry": 10,
+        },
+    }
+}
+CHAT_STREAM_MAXLEN = int(env("CHAT_STREAM_MAXLEN", "1000"))
+CHAT_RATE_LIMIT = int(env("CHAT_RATE_LIMIT", "20"))
+CHAT_RATE_WINDOW_SECONDS = int(env("CHAT_RATE_WINDOW_SECONDS", "30"))
+CHAT_REPLAY_LIMIT = int(env("CHAT_REPLAY_LIMIT", "500"))
 
 # Media server integration. The secrets travel inside URLs, so they must be URL-safe.
 INTERNAL_SECRET = env("INTERNAL_SECRET")
