@@ -86,7 +86,5 @@ def test_stream_key_appears_only_where_handed_out(client_for, django_user_model,
         for response in responses:
             assert key.encode() not in response.content
             assert all(key not in value for value in response.headers.values())
-        # The 404 request above put a key in a URL on purpose; that is the caller's
-        # doing, so it is the one log line excluded.
-        leaked = [line for line in logs if key in line and f"/api/v1/channels/{first}" not in line]
-        assert leaked == []
+        # Including the request above that put a key in a URL on purpose.
+        assert [line for line in logs if key in line] == []

@@ -6,6 +6,7 @@ Progress goes to stderr; stdout carries only the value the shell script needs.
 
 import contextlib
 import json
+import os
 import secrets
 import sys
 import time
@@ -14,6 +15,7 @@ import urllib.parse
 import urllib.request
 from http.cookiejar import CookieJar
 
+from websockets.exceptions import ConnectionClosed
 from websockets.sync.client import connect as ws_connect
 
 BASE = "http://caddy:8080"
@@ -199,6 +201,53 @@ def check_moderation(slug: str, password: str, owner_token: str) -> None:
     log("moderation: the ban reached all 6 sockets and cleared the history")
 
 
+def check_edges(slug: str, key: str) -> None:
+    """What the proxy and the server must refuse, and what must never show the key."""
+    for path in (
+        "/api/../internal/media/auth",
+        "/api/%2e%2e/internal/media/auth",
+        "//internal/media/auth",
+        "/hls/live/%2e%2e/ingest/x/index.m3u8",
+    ):
+        status = request(BASE + path, {}, method="POST")[0]  # a bare // would name a host
+        if status not in (404, 405):
+            fail(f"{path} answered {status}")
+    expect(request("/api/v1/auth/token", {"x": "a" * 100_000})[0], 413, "oversized body")
+    with opener.open(urllib.request.Request(f"{BASE}/", headers={"Host": HOST})) as page:  # noqa: S310
+        if "default-src 'self'" not in page.headers.get("Content-Security-Policy", ""):
+            fail("the web page has no content security policy")
+    with ws_connect("ws://caddy:8080/ws/nothing-here", open_timeout=10) as socket:
+        try:
+            socket.recv(timeout=10)
+            fail("an unknown WebSocket path was served")
+        except ConnectionClosed:
+            pass
+    for path in (
+        f"/api/v1/channels/{slug}",
+        "/api/v1/streams?limit=100",
+        f"/api/v1/channels/{slug}/chat",
+        "/api/schema/",
+    ):
+        status, body, _ = request(path)
+        if status != 200 or key.encode() in body:
+            fail(f"{path}: status {status}, or it shows the stream key")
+    log("proxy refuses internal and oversized requests; public responses hide the key")
+
+
+def rotate(slug: str, password: str) -> None:
+    token = log_in(slug, password)
+    url = f"/api/v1/channels/{slug}/stream-key/rotate"
+    expect(request(url, token=token, method="POST")[0], 200, "rotate")
+
+
+def stays_offline(slug: str) -> None:
+    for _ in range(8):
+        if get_json(f"/api/v1/channels/{slug}")["is_live"]:
+            fail("a revoked stream key could still go live")
+        time.sleep(1)
+    log("the old stream key no longer works")
+
+
 def setup(slug: str) -> None:
     expect(request("/internal/media/auth", {}, method="POST")[0], 404, "/internal via proxy")
     expect(request("/hls/ingest/anything/index.m3u8")[0], 404, "/hls/ingest via proxy")
@@ -219,6 +268,7 @@ def setup(slug: str) -> None:
 
 def live(slug: str, password: str) -> None:
     channel = wait_until_playable(slug, 30)
+    check_edges(slug, os.environ["E2E_STREAM_KEY"])
     if slug not in [item["slug"] for item in get_json("/api/v1/streams?category=e2e")]:
         fail("live channel is missing from /api/v1/streams")
     check_viewers(slug, password)
@@ -261,4 +311,5 @@ def ended(slug: str) -> None:
 
 if __name__ == "__main__":
     step, *args = sys.argv[1:]
-    {"setup": setup, "live": live, "resumed": resumed, "ended": ended}[step](*args)
+    steps = (setup, live, resumed, ended, rotate, stays_offline)
+    {function.__name__: function for function in steps}[step](*args)

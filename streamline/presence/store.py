@@ -32,6 +32,25 @@ def touch(channel_id: int, viewer: str, now: float | None = None) -> None:
     redis.expire(key, WINDOW_SECONDS * 2)
 
 
+# One address may stand for at most `limit` anonymous viewers of a channel at a time,
+# so made-up browser ids cannot inflate the count without bound.
+_ADMIT = """
+redis.call('ZREMRANGEBYSCORE', KEYS[1], '-inf', ARGV[1] - ARGV[3])
+if not redis.call('ZSCORE', KEYS[1], ARGV[2])
+    and redis.call('ZCARD', KEYS[1]) >= tonumber(ARGV[4]) then
+  return 0
+end
+redis.call('ZADD', KEYS[1], ARGV[1], ARGV[2])
+redis.call('EXPIRE', KEYS[1], ARGV[3])
+return 1
+"""
+
+
+def admit_anonymous(channel_id: int, address: str, session_id: str, limit: int) -> bool:
+    key = f"presence:ip:{channel_id}:{address}"
+    return bool(get_redis().eval(_ADMIT, 1, key, time.time(), session_id, WINDOW_SECONDS, limit))
+
+
 def count(channel_id: int, now: float | None = None) -> int:
     cutoff = (now or time.time()) - WINDOW_SECONDS
     return get_redis().zcount(_presence_key(channel_id), f"({cutoff}", "+inf")

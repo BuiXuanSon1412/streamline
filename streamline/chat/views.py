@@ -152,6 +152,8 @@ class ModeratorView(ModerationBase):
     def delete(self, request: Request, slug: str, username: str) -> Response:
         channel = self.channel(slug)
         moderation.require_role(request.user, channel, moderation.OWNER, moderation.ADMIN)
+        if "\x00" in username:  # Postgres cannot even compare against it.
+            raise exceptions.NotFound()
         moderation.remove_moderator(
             request.user, channel, get_object_or_404(User, username=username)
         )

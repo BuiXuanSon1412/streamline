@@ -12,6 +12,17 @@ function isBefore(a, b) {
   return aTime < bTime || (aTime === bTime && aSequence < bSequence);
 }
 
+// When a JWT runs out, in Unix seconds (0 if it cannot be read).
+function expiryOf(token) {
+  try {
+    return JSON.parse(atob(token.split(".")[1].replace(/-/g, "+").replace(/_/g, "/"))).exp;
+  } catch {
+    return 0;
+  }
+}
+
+const expiresSoon = (expiry) => expiry - Date.now() / 1000 < 30;
+
 function chatPanel(slug) {
   const path = `channels/${encodeURIComponent(slug)}/chat`;
   const list = el("ul", { id: "chat-messages" });
@@ -36,6 +47,7 @@ function chatPanel(slug) {
   let lastSent = "";
   let retryDelay = 1000;
   let retryTimer = null;
+  let signedInUntil = 0; // Expiry of the token this connection was authenticated with.
   let disposed = false;
   const shown = new Set();
 
@@ -106,18 +118,27 @@ function chatPanel(slug) {
     }
   };
 
+  const authenticate = () => {
+    if (!tokens.access) return;
+    signedInUntil = expiryOf(tokens.access);
+    socket.send(JSON.stringify({ type: "auth", token: tokens.access }));
+  };
+
   const connect = async () => {
     await reconcile().catch(() => {});
     if (disposed) return;
     const scheme = location.protocol === "https:" ? "wss" : "ws";
     socket = new WebSocket(`${scheme}://${location.host}/ws/chat/${encodeURIComponent(slug)}/`);
     socket.addEventListener("open", () => {
-      retryDelay = 1000;
       // First frame: continue right after the newest message already on the page.
       socket.send(JSON.stringify({ type: "resume", last_id: lastId || "0-0" }));
-      if (tokens.access) socket.send(JSON.stringify({ type: "auth", token: tokens.access }));
+      authenticate();
     });
-    socket.addEventListener("message", (event) => onFrame(JSON.parse(event.data)));
+    socket.addEventListener("message", (event) => {
+      const frame = JSON.parse(event.data);
+      if (frame.type !== "error") retryDelay = 1000; // The connection is doing well.
+      onFrame(frame);
+    });
     socket.addEventListener("close", async (event) => {
       canSend(false);
       if (disposed || event.code === 4004) return;
@@ -136,13 +157,18 @@ function chatPanel(slug) {
     });
   };
 
-  composer.addEventListener("submit", (event) => {
+  composer.addEventListener("submit", async (event) => {
     event.preventDefault();
     if (!input.value.trim() || !socket || socket.readyState !== WebSocket.OPEN) return;
     notice.textContent = "";
     lastSent = input.value;
-    socket.send(JSON.stringify({ type: "msg", text: input.value }));
     input.value = "";
+    // The server stops accepting messages when the token runs out: renew it first.
+    if (expiresSoon(signedInUntil)) {
+      if (expiresSoon(expiryOf(tokens.access || ""))) await renewTokens().catch(() => false);
+      authenticate();
+    }
+    socket.send(JSON.stringify({ type: "msg", text: lastSent }));
   });
 
   // The role first, so that the first messages already carry the moderator buttons.

@@ -10,7 +10,7 @@ BROADCASTER=streamline-e2e-broadcaster
 step() {
 	# As the calling user, so the mounted sources are readable whatever their mode.
 	docker compose --profile tools run --rm -T --no-deps --user "$(id -u):$(id -g)" \
-		tools python e2e/smoke.py "$@"
+		-e E2E_STREAM_KEY tools python e2e/smoke.py "$@"
 }
 
 start_broadcaster() {
@@ -42,7 +42,7 @@ KEY=${setup%% *}
 FAN_PASSWORD=${setup#* }
 
 start_broadcaster
-STARTED_AT=$(step live "$SLUG" "$FAN_PASSWORD")
+STARTED_AT=$(E2E_STREAM_KEY="$KEY" step live "$SLUG" "$FAN_PASSWORD")
 
 # Write-behind: the worker has copied the chat to Postgres within a few seconds.
 stored=0
@@ -66,6 +66,11 @@ step resumed "$SLUG" "$STARTED_AT" "$FAN_PASSWORD"
 echo "  e2e: stopping the broadcaster for good" >&2
 stop_broadcaster
 step ended "$SLUG"
+
+step rotate "$SLUG" "$FAN_PASSWORD"
+start_broadcaster
+step stays_offline "$SLUG"
+stop_broadcaster
 
 matches=$(docker compose logs --no-color 2>&1 | grep -cF -- "$KEY" || true)
 if [ "$matches" != 0 ]; then

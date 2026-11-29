@@ -12,6 +12,9 @@
 
 	@api path /api/* /ws/* /healthz /readyz
 	handle @api {
+		request_body {
+			max_size 64KB
+		}
 		reverse_proxy api:8000 {
 			header_up X-Request-ID {http.request.uuid}
 		}
@@ -33,6 +36,9 @@
 	handle {
 		root * /srv/web
 		header X-Content-Type-Options nosniff
+		# No inline or third-party script can run. blob: is how hls.js feeds the player.
+		header Content-Security-Policy "default-src 'self'; media-src 'self' blob:; worker-src 'self' blob:; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+		header Referrer-Policy no-referrer
 		header Cache-Control no-cache
 		file_server
 	}

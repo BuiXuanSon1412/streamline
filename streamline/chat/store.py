@@ -10,7 +10,8 @@ from datetime import UTC, datetime
 
 from streamline.core.redis import get_redis
 
-ID_PATTERN = re.compile(r"^\d{1,15}-\d{1,10}$")
+# ASCII digits only and nothing after them: Redis accepts no more than that.
+ID_PATTERN = re.compile(r"\A[0-9]{1,15}-[0-9]{1,10}\Z")
 START = "0-0"
 # Channels that have a stream, so the writer knows where to look.
 STREAMS_KEY = "chat:streams"

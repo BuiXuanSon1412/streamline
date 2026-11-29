@@ -4,6 +4,7 @@ from .base import *  # noqa: F403
 from .base import CONTROL_API_PASSWORD, INTERNAL_SECRET, RELAY_PASSWORD, SECRET_KEY
 
 DEBUG = False
+DEMO_PASSWORD = ""  # No accounts with a known password.
 if SECRET_KEY.startswith("dev-only") or len(SECRET_KEY) < 50:
     raise ImproperlyConfigured("DJANGO_SECRET_KEY must be a long random value in production")
 for _name, _value in (

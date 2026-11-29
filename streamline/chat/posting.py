@@ -59,6 +59,13 @@ def clean_text(text: str) -> str:
     return "".join(kept).strip()
 
 
+def fold(text: str) -> str:
+    """The form text is compared in: compatibility characters unified, invisible format
+    characters removed, case ignored. It is never stored or shown."""
+    text = unicodedata.normalize("NFKC", text)
+    return "".join(c for c in text if unicodedata.category(c) != "Cf").casefold()
+
+
 def _check_restriction(channel_id: int, user_id: int) -> None:
     if found := state.restriction(channel_id, user_id):
         if found.permanent:
@@ -96,10 +103,10 @@ def _check_rate(user_id: int) -> None:
 
 
 def _check_content(room: state.Room, channel_id: int, user_id: int, text: str) -> None:
-    folded = text.casefold()
-    if any(term in folded for term in room.banned_terms):
+    folded = fold(text)
+    if any((blocked := fold(term)) and blocked in folded for term in room.banned_terms):
         raise ChatError("banned_term", "Your message contains a blocked term.")
-    digest = hashlib.sha256(text.encode()).hexdigest()
+    digest = hashlib.sha256(" ".join(folded.split()).encode()).hexdigest()
     key = f"chat:dup:{channel_id}:{user_id}:{digest}"
     if not get_redis().set(key, 1, nx=True, ex=DUPLICATE_SECONDS):
         raise ChatError("duplicate", "You just sent that.")

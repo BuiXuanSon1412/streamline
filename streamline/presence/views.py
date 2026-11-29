@@ -1,9 +1,11 @@
+from django.conf import settings
 from django.shortcuts import get_object_or_404
 from drf_spectacular.utils import extend_schema
 from rest_framework import exceptions
 from rest_framework.permissions import AllowAny
 from rest_framework.request import Request
 from rest_framework.response import Response
+from rest_framework.throttling import AnonRateThrottle
 from rest_framework.views import APIView
 
 from streamline.channels.models import Channel, StreamSession
@@ -32,5 +34,12 @@ class HeartbeatView(APIView):
         channel = get_object_or_404(Channel, slug=slug)
         if not channel.sessions.filter(status=StreamSession.Status.LIVE).exists():
             return Response({"viewers": 0})
-        store.touch(channel.pk, viewer)
+        # The same notion of client address as the throttles use.
+        if request.user.is_authenticated or store.admit_anonymous(
+            channel.pk,
+            AnonRateThrottle().get_ident(request),
+            viewer,
+            settings.ANON_VIEWERS_PER_IP,
+        ):
+            store.touch(channel.pk, viewer)
         return Response({"viewers": store.count(channel.pk)})

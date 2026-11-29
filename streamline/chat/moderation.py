@@ -82,6 +82,8 @@ def _restrict(actor, channel: Channel, target, until, reason: str, action: str) 
             user=target,
             defaults={"until": until, "by": actor, "reason": reason},
         )
+        # A restricted moderator must not keep the power to lift the restriction.
+        ChannelRole.objects.filter(channel=channel, user=target).delete()
         _audit(channel, actor, action, target, reason=reason, until=until)
     # From here no new message of theirs is accepted, so the sweep below is complete.
     seconds = None if until is None else max(int((until - timezone.now()).total_seconds()), 1)

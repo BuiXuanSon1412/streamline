@@ -11,6 +11,8 @@ x-app: &app
 services:
   caddy:
     image: caddy:2.11.9-alpine
+    labels:
+      streamline.config: ${CADDY_CONFIG:-}
     ports:
       - "${WEB_PORT:-8080}:8080"
     volumes:
@@ -120,6 +122,8 @@ services:
   mediamtx:
     # Third-party media server. Only RTMP ingest is published to the host.
     image: bluenviron/mediamtx:1.21.4-ffmpeg
+    labels:
+      streamline.config: ${MEDIA_CONFIG:-}
     entrypoint: ["/bin/sh", "/scripts/run-mediamtx.sh"]
     init: true
     environment:
@@ -158,6 +162,23 @@ services:
     depends_on:
       mediamtx:
         condition: service_healthy
+
+  # `make demo`: the test pattern, endlessly, into the demo channel.
+  demo-broadcaster:
+    image: bluenviron/mediamtx:1.21.4-ffmpeg
+    profiles: ["demo"]
+    entrypoint: ["/bin/sh", "/scripts/broadcast.sh"]
+    init: true
+    environment:
+      TINI_KILL_PROCESS_GROUP: "1"
+      STREAM_KEY: ${DEMO_STREAM_KEY:-}
+    volumes:
+      - ./docker/broadcast.sh:/scripts/broadcast.sh:ro
+      - ./docker/redact.awk:/scripts/redact.awk:ro
+    depends_on:
+      mediamtx:
+        condition: service_healthy
+    restart: unless-stopped
 
   # Runs lint and tests against the mounted source tree.
   tools:

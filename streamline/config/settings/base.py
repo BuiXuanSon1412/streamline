@@ -118,6 +118,15 @@ CHAT_SEND_TIMEOUT_SECONDS = 10
 CHAT_RATE_LIMIT = int(env("CHAT_RATE_LIMIT", "20"))
 CHAT_RATE_WINDOW_SECONDS = int(env("CHAT_RATE_WINDOW_SECONDS", "30"))
 CHAT_REPLAY_LIMIT = int(env("CHAT_REPLAY_LIMIT", "500"))
+CHAT_MAX_CONNECTIONS_PER_IP = int(env("CHAT_MAX_CONNECTIONS_PER_IP", "50"))
+CHAT_FRAME_BURST = 60
+CHAT_FRAMES_PER_SECOND = 10
+CHAT_USER_RECHECK_SECONDS = 30
+# Anonymous viewers one address may account for in one channel.
+ANON_VIEWERS_PER_IP = int(env("ANON_VIEWERS_PER_IP", "20"))
+
+# Password of the demo accounts made by `make demo`; empty disables them.
+DEMO_PASSWORD = env("DEMO_PASSWORD", "")
 
 # Media server integration. The secrets travel inside URLs, so they must be URL-safe.
 INTERNAL_SECRET = env("INTERNAL_SECRET")
