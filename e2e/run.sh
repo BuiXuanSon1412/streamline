@@ -44,6 +44,20 @@ FAN_PASSWORD=${setup#* }
 start_broadcaster
 STARTED_AT=$(step live "$SLUG" "$FAN_PASSWORD")
 
+# Write-behind: the worker has copied the chat to Postgres within a few seconds.
+stored=0
+for _ in 1 2 3 4 5; do
+	stored=$(docker compose exec -T api python manage.py shell -v 0 -c \
+		"from streamline.chat.models import ChatMessage as M; print(M.objects.filter(channel__slug='$SLUG', deleted=True).count())")
+	[ "$stored" = 5 ] && break
+	sleep 2
+done
+if [ "$stored" != 5 ]; then
+	echo "  e2e FAILED: expected 5 stored chat messages, found $stored" >&2
+	exit 1
+fi
+echo "  e2e: chat was written to Postgres" >&2
+
 echo "  e2e: dropping the broadcaster and reconnecting within the grace period" >&2
 stop_broadcaster
 start_broadcaster

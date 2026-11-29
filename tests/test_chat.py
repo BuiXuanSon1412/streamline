@@ -12,7 +12,7 @@ from django.utils import timezone
 from rest_framework_simplejwt.tokens import AccessToken
 
 from streamline.channels import follows
-from streamline.chat import posting, store
+from streamline.chat import posting, store, writer
 from streamline.chat.fanout import fanout
 from streamline.chat.models import Ban, BannedTerm, ChannelRole
 from streamline.config.asgi import application
@@ -384,12 +384,14 @@ def test_history(api, room):
     assert api.get("/api/v1/channels/nobody/chat").status_code == 404
 
 
-def test_the_stream_is_capped(settings, room):
+def test_the_stream_is_trimmed_to_its_size_once_stored(settings, room):
     settings.CHAT_STREAM_MAXLEN = 10
-    for number in range(300):
-        store.append(room.pk, 1, "u", str(number))
-    kept = store.read_before(room.pk, None, 1000)
-    assert 10 <= len(kept) < 300 and kept[-1].text == "299"
+    for number in range(30):
+        store.append(room.pk, room.owner_id, "alice", str(number))
+    assert len(store.all_messages(room.pk)) == 30  # nothing is dropped before it is stored
+    writer.persist_all()
+    kept = store.all_messages(room.pk)
+    assert [m.text for m in kept] == [str(number) for number in range(20, 30)]
 
 
 def test_chat_modes_are_owner_settings(client_for, room):

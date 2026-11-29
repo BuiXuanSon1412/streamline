@@ -38,3 +38,15 @@ code { overflow-wrap: anywhere; user-select: all; }
 #chat-notice { min-height: 1.4em; margin: 0.4rem 0; }
 #chat-form { display: flex; gap: 0.4rem; max-width: none; }
 #chat-input { flex: 1; min-width: 0; }
+.actions { display: inline-flex; gap: 0.25rem; margin-left: 0.4rem; vertical-align: middle; }
+.actions button { padding: 0 0.35rem; font-size: 0.75rem; }
+#mod { border: 1px solid var(--line); border-radius: 8px; padding: 0.75rem; margin-top: 1rem;
+  overflow-wrap: anywhere; }
+#mod summary { cursor: pointer; font-weight: 600; }
+#mod h3 { font-size: 0.95rem; margin: 0.8rem 0 0.3rem; }
+#mod ul { list-style: none; padding: 0; margin: 0; }
+#mod li { margin-bottom: 0.3rem; }
+#mod-modes input[type="number"] { width: 5rem; }
+.adder { display: flex; gap: 0.4rem; margin-top: 0.4rem; max-width: none; }
+.adder input { flex: 1; min-width: 0; }
+#mod .check { display: flex; flex-direction: row; align-items: center; gap: 0.4rem; }

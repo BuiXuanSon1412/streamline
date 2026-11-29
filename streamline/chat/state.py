@@ -47,7 +47,7 @@ def _room_key(channel_id: int) -> str:
     return f"chat:room:{channel_id}"
 
 
-def _ban_key(channel_id: int, user_id: int) -> str:
+def ban_key(channel_id: int, user_id: int) -> str:
     return f"chat:ban:{channel_id}:{user_id}"
 
 
@@ -71,7 +71,7 @@ def room(channel_id: int) -> Room:
 
 def restriction(channel_id: int, user_id: int) -> Restriction | None:
     redis = get_redis()
-    key = _ban_key(channel_id, user_id)
+    key = ban_key(channel_id, user_id)
     cached = redis.get(key)
     if cached == "ok":
         return None
@@ -95,6 +95,18 @@ def restriction(channel_id: int, user_id: int) -> Restriction | None:
     return Restriction(permanent=False, seconds_left=left)
 
 
+def set_restriction(channel_id: int, user_id: int, banned: bool, seconds: int | None = None):
+    """Written by moderation after it commits. It overwrites, and readers only fill an
+    empty key (NX), so a concurrent read cannot put the old state back."""
+    key = ban_key(channel_id, user_id)
+    if not banned:
+        get_redis().set(key, "ok", ex=NOT_BANNED_TTL)
+    elif seconds is None:
+        get_redis().set(key, "ban", ex=PERMANENT_TTL)
+    else:
+        get_redis().set(key, "timeout", ex=seconds)
+
+
 def _drop_later(key: str) -> None:
     transaction.on_commit(lambda: get_redis().delete(key))
 
@@ -112,4 +124,4 @@ def _room_rows_changed(sender, instance, **kwargs) -> None:
 
 @receiver([post_save, post_delete], sender=Ban)
 def _ban_changed(sender, instance: Ban, **kwargs) -> None:
-    _drop_later(_ban_key(instance.channel_id, instance.user_id))
+    _drop_later(ban_key(instance.channel_id, instance.user_id))

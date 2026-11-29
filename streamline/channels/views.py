@@ -9,6 +9,7 @@ from rest_framework.request import Request
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from streamline.chat import moderation
 from streamline.media.control import kick_publisher
 from streamline.presence import store as presence
 
@@ -80,9 +81,16 @@ class ChannelDetailView(APIView):
 
     @extend_schema(request=ChannelSerializer, responses=ChannelSerializer)
     def patch(self, request: Request, slug: str) -> Response:
-        channel = _owned_channel(request, slug)
+        channel = get_object_or_404(Channel.objects.select_related("owner"), slug=slug)
+        role = moderation.role_of(request.user, channel)
+        if role is None:
+            raise exceptions.PermissionDenied("Only the owner or a moderator can do this.")
         serializer = ChannelSerializer(channel, data=request.data, partial=True)
         serializer.is_valid(raise_exception=True)
+        # Moderators and admins manage the chat modes; the rest is the owner's.
+        owner_only = set(serializer.validated_data) - {"slow_mode_seconds", "followers_only"}
+        if owner_only and role != moderation.OWNER:
+            raise exceptions.PermissionDenied("Only the channel owner can change that.")
         for field, value in serializer.validated_data.items():
             setattr(channel, field, value)
         channel.save(update_fields=list(serializer.validated_data))

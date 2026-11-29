@@ -5,7 +5,15 @@
 
 const CHAT_KEEP = 300; // Messages kept on the page.
 
+// Message ids are "<milliseconds>-<sequence>".
+function isBefore(a, b) {
+  const [aTime, aSequence] = a.split("-").map(Number);
+  const [bTime, bSequence] = b.split("-").map(Number);
+  return aTime < bTime || (aTime === bTime && aSequence < bSequence);
+}
+
 function chatPanel(slug) {
+  const path = `channels/${encodeURIComponent(slug)}/chat`;
   const list = el("ul", { id: "chat-messages" });
   const notice = el("p", { id: "chat-notice", className: "error" });
   notice.setAttribute("role", "alert");
@@ -18,7 +26,10 @@ function chatPanel(slug) {
   const composer = tokens.access
     ? el("form", { id: "chat-form" }, input, send)
     : el("p", {}, el("a", { href: "#/login" }, "Log in"), " to chat.");
-  const node = el("section", { id: "chat" }, el("h2", {}, "Chat"), list, notice, composer);
+  const mod = moderatorTools(slug, (text) => { notice.textContent = text; });
+  const node = el("div", {},
+    el("section", { id: "chat" }, el("h2", {}, "Chat"), list, notice, composer),
+    mod.panel);
 
   let socket = null;
   let lastId = "";
@@ -39,8 +50,10 @@ function chatPanel(slug) {
     lastId = message.id;
     const atBottom = list.scrollHeight - list.scrollTop - list.clientHeight < 40;
     const row = el("li", { title: new Date(message.ts).toLocaleTimeString() },
-      el("strong", {}, message.user), " ", el("span", {}, message.text));
+      el("strong", {}, message.user), " ", el("span", { className: "text" }, message.text),
+      mod.messageActions(message));
     row.dataset.id = message.id;
+    row.dataset.user = message.user;
     list.append(row);
     while (list.children.length > CHAT_KEEP) {
       shown.delete(list.firstChild.dataset.id);
@@ -49,9 +62,38 @@ function chatPanel(slug) {
     if (atBottom) list.scrollTop = list.scrollHeight;
   };
 
+  // Deleted rows stay in `shown`, so a late copy of the message is not shown again.
+  const removeRows = (matches) => {
+    for (const row of [...list.children]) if (matches(row)) row.remove();
+  };
+
+  // Deletions made while disconnected are not replayed: compare with the history.
+  const reconcile = async () => {
+    const recent = await api(`${path}?limit=100`);
+    if (!list.children.length) {
+      recent.forEach(add);
+      return;
+    }
+    const kept = new Set(recent.map((message) => message.id));
+    const oldest = recent.length ? recent[0].id : "0-0";
+    removeRows((row) => !kept.has(row.dataset.id) && !isBefore(row.dataset.id, oldest));
+  };
+
+  const NOTICES = {
+    banned: "You are banned from this chat.",
+    timed_out: "You have been timed out.",
+    unbanned: "You can chat again.",
+  };
+
   const onFrame = (frame) => {
     if (frame.type === "msg") {
       add(frame);
+    } else if (frame.type === "delete") {
+      removeRows((row) => row.dataset.id === frame.id);
+    } else if (frame.type === "clear_user") {
+      removeRows((row) => row.dataset.user === frame.user);
+    } else if (frame.type === "notice" && NOTICES[frame.code]) {
+      notice.textContent = NOTICES[frame.code];
     } else if (frame.type === "notice" && frame.code === "authenticated") {
       canSend(true);
       notice.textContent = "";
@@ -64,7 +106,8 @@ function chatPanel(slug) {
     }
   };
 
-  const connect = () => {
+  const connect = async () => {
+    await reconcile().catch(() => {});
     if (disposed) return;
     const scheme = location.protocol === "https:" ? "wss" : "ws";
     socket = new WebSocket(`${scheme}://${location.host}/ws/chat/${encodeURIComponent(slug)}/`);
@@ -95,17 +138,15 @@ function chatPanel(slug) {
 
   composer.addEventListener("submit", (event) => {
     event.preventDefault();
-    if (!input.value.trim() || socket.readyState !== WebSocket.OPEN) return;
+    if (!input.value.trim() || !socket || socket.readyState !== WebSocket.OPEN) return;
     notice.textContent = "";
     lastSent = input.value;
     socket.send(JSON.stringify({ type: "msg", text: input.value }));
     input.value = "";
   });
 
-  api(`channels/${encodeURIComponent(slug)}/chat?limit=50`)
-    .then((messages) => messages.forEach(add))
-    .catch(() => {})
-    .finally(connect);
+  // The role first, so that the first messages already carry the moderator buttons.
+  mod.refresh().finally(connect);
 
   const dispose = () => {
     disposed = true;

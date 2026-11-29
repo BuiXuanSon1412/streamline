@@ -127,4 +127,8 @@ def post_message(channel_id: int, user, text: object) -> tuple[store.Message, st
         if slow_key:  # A rejected message must not use up the slow-mode slot.
             get_redis().delete(slow_key)
         raise
-    return store.append(channel_id, user.pk, user.username, text)
+    key = state.ban_key(channel_id, user.pk)
+    if stored := store.append(channel_id, user.pk, user.username, text, key):
+        return stored
+    _check_restriction(channel_id, user.pk)  # Restricted while we were checking.
+    raise ChatError("timed_out", "You are timed out.")

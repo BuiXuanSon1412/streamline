@@ -168,18 +168,49 @@ def check_chat(slug: str, password: str) -> None:
     log("chat: 6 idle sockets received the same 5 messages in order; history matches")
 
 
+def check_moderation(slug: str, password: str, owner_token: str) -> None:
+    """A ban reaches every socket (so every API process) and blocks at once."""
+    url = f"ws://caddy:8080/ws/chat/{slug}/"
+    token = log_in(f"{slug}-fan", password)
+
+    def receive(socket) -> dict:
+        return json.loads(socket.recv(timeout=10))
+
+    with contextlib.ExitStack() as stack:
+        sockets = [stack.enter_context(ws_connect(url, open_timeout=10)) for _ in range(6)]
+        for socket in sockets:
+            socket.send(json.dumps({"type": "ping"}))
+            receive(socket)
+        sockets[0].send(json.dumps({"type": "auth", "token": token}))
+        receive(sockets[0])
+        body = {"username": f"{slug}-fan"}
+        status = request(f"/api/v1/channels/{slug}/mod/ban", body, owner_token)[0]
+        expect(status, 204, "ban")
+        for socket in sockets:
+            if receive(socket) != {"type": "clear_user", "user": f"{slug}-fan"}:
+                fail("a socket did not receive the ban")
+        if receive(sockets[0]).get("code") != "banned":
+            fail("the banned user was not told")
+        sockets[0].send(json.dumps({"type": "msg", "text": "after the ban"}))
+        if receive(sockets[0]).get("code") != "banned":
+            fail("a banned user could still send")
+    if get_json(f"/api/v1/channels/{slug}/chat?limit=100"):
+        fail("a banned user's messages are still in the history")
+    log("moderation: the ban reached all 6 sockets and cleared the history")
+
+
 def setup(slug: str) -> None:
     expect(request("/internal/media/auth", {}, method="POST")[0], 404, "/internal via proxy")
     expect(request("/hls/ingest/anything/index.m3u8")[0], 404, "/hls/ingest via proxy")
 
-    token = sign_up(slug, secrets.token_urlsafe(24))
+    password = secrets.token_urlsafe(24)  # one for both test accounts
+    token = sign_up(slug, password)
     status, body, _ = request(
         "/api/v1/channels", {"slug": slug, "title": "e2e", "category": "e2e"}, token
     )
     expect(status, 201, "create channel")
     if get_json(f"/api/v1/channels/{slug}")["is_live"]:
         fail("a new channel must not be live")
-    password = secrets.token_urlsafe(24)
     fan = sign_up(f"{slug}-fan", password)
     expect(request(f"/api/v1/channels/{slug}/follow", token=fan, method="POST")[0], 200, "follow")
     log(f"created channel {slug} with one follower")
@@ -194,6 +225,7 @@ def live(slug: str, password: str) -> None:
     check_notified_once(slug, password)
     log("the follower was notified once")
     check_chat(slug, password)
+    check_moderation(slug, password, log_in(slug, password))
     print(channel["started_at"])
 
 

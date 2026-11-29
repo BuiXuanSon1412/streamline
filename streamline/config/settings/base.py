@@ -110,7 +110,11 @@ CHANNEL_LAYERS = {
         },
     }
 }
+# Messages kept in Redis per channel once they are stored in Postgres.
 CHAT_STREAM_MAXLEN = int(env("CHAT_STREAM_MAXLEN", "1000"))
+CHAT_CLAIM_IDLE_MS = 30_000
+CHAT_SEND_QUEUE = int(env("CHAT_SEND_QUEUE", "256"))
+CHAT_SEND_TIMEOUT_SECONDS = 10
 CHAT_RATE_LIMIT = int(env("CHAT_RATE_LIMIT", "20"))
 CHAT_RATE_WINDOW_SECONDS = int(env("CHAT_RATE_WINDOW_SECONDS", "30"))
 CHAT_REPLAY_LIMIT = int(env("CHAT_REPLAY_LIMIT", "500"))
@@ -139,6 +143,11 @@ CELERY_BEAT_SCHEDULE = {
         "schedule": 5.0,
         "options": {"expires": 4},
     },
+    "persist-chat": {
+        "task": "streamline.chat.tasks.persist_chat",
+        "schedule": 1.0,
+        "options": {"expires": 1},
+    },
     "reconcile-streams": {
         "task": "streamline.media.tasks.reconcile_streams",
         "schedule": 15.0,
@@ -158,5 +167,10 @@ LOGGING = {
     }
     # Off for good: it logs query strings. RequestIdMiddleware logs paths only. Listed here
     # because configuring "uvicorn" would otherwise undo uvicorn's --no-access-log.
-    | {"uvicorn.access": {"handlers": [], "propagate": False}},
+    | {"uvicorn.access": {"handlers": [], "propagate": False}}
+    # One line per task run is noise with tasks every second; failures still log.
+    | {
+        name: {"level": "WARNING"}
+        for name in ("celery.app.trace", "celery.worker.strategy", "celery.beat")
+    },
 }
