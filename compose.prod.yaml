@@ -1,0 +1,31 @@
+# Deployment overrides: `docker compose -f compose.yaml -f compose.prod.yaml`, which
+# docker/deploy.sh does. The application image is pulled, never built on the server.
+x-prod: &prod
+  image: ${APP_IMAGE:?set APP_IMAGE to the image to run}
+  build: !reset null
+  environment:
+    DJANGO_SETTINGS_MODULE: streamline.config.settings.prod
+    DJANGO_ALLOWED_HOSTS: ${SITE_ADDRESS:?set SITE_ADDRESS in .env},127.0.0.1,api
+
+services:
+  caddy:
+    environment:
+      SITE_ADDRESS: ${SITE_ADDRESS:?set SITE_ADDRESS in .env}
+    ports: !override
+      - "${HTTP_PORT:-80}:80"
+      - "${HTTPS_PORT:-443}:443"
+      - "${HTTPS_PORT:-443}:443/udp"
+    volumes:
+      - ./docker/Caddyfile.prod:/etc/caddy/Caddyfile:ro
+      # Certificates must survive restarts: authorities limit how often they issue.
+      - caddy-data:/data
+      - caddy-config:/config
+
+  migrate: *prod
+  api: *prod
+  worker: *prod
+  beat: *prod
+
+volumes:
+  caddy-data:
+  caddy-config:

@@ -33,3 +33,20 @@ def test_it_is_off_without_a_password(settings):
     settings.DEMO_PASSWORD = ""
     with pytest.raises(CommandError):
         call_command("seed_demo")
+
+
+def test_a_test_channel_has_no_account_anyone_can_use(settings, capsys):
+    settings.DEMO_PASSWORD = ""  # As in production.
+    call_command("seed_demo", "--test-channel")
+    first = capsys.readouterr().out.strip()
+    call_command("seed_demo", "--test-channel")
+    second = capsys.readouterr().out.strip()
+    assert first != second and Channel.find_by_stream_key(second).slug == "demo"
+    assert not User.objects.get().has_usable_password()
+
+
+def test_a_test_channel_never_takes_over_an_account(django_user_model):
+    django_user_model.objects.create_user(username="demo", password="their-own-password")
+    with pytest.raises(CommandError):
+        call_command("seed_demo", "--test-channel")
+    assert not Channel.objects.exists()

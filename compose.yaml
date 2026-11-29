@@ -17,6 +17,7 @@ services:
       - "${WEB_PORT:-8080}:8080"
     volumes:
       - ./docker/Caddyfile:/etc/caddy/Caddyfile:ro
+      - ./docker/routes.caddy:/etc/caddy/routes.caddy:ro
       - ./web:/srv/web:ro
     depends_on:
       api:
@@ -88,7 +89,7 @@ services:
         - CMD
         - python
         - -c
-        - "import os,sys,redis; sys.exit(0 if redis.from_url(os.environ['REDIS_URL']).exists('ops:beat-heartbeat') else 1)"
+        - "import os,sys,redis; sys.exit(0 if redis.from_url(os.environ.get('REDIS_URL','redis://redis:6379/0')).exists('ops:beat-heartbeat') else 1)"
       interval: 15s
       timeout: 5s
       retries: 5

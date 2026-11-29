@@ -1,0 +1,15 @@
+# Deployment: HTTPS for SITE_ADDRESS, with a certificate Caddy obtains and renews, and
+# HTTP redirected to HTTPS. So pages, HLS and the chat WebSocket are all over TLS.
+{
+	admin off
+}
+
+{$SITE_ADDRESS} {
+	header Strict-Transport-Security "max-age=31536000"
+	import /etc/caddy/routes.caddy
+}
+
+# For the container's health check only; this port is not published.
+:8080 {
+	respond "ok"
+}

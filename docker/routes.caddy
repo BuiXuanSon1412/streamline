@@ -1,0 +1,41 @@
+# What the proxy serves, shared by local development (Caddyfile) and deployment
+# (Caddyfile.prod).
+
+# Internal endpoints are only reachable inside the compose network.
+@internal path /internal /internal/*
+handle @internal {
+	respond 404
+}
+
+@api path /api/* /ws/* /healthz /readyz
+handle @api {
+	request_body {
+		max_size 64KB
+	}
+	reverse_proxy api:8000 {
+		header_up X-Request-ID {http.request.uuid}
+	}
+}
+
+# Only public playback paths are proxied. MediaMTX subfolder rules: strip the
+# prefix and rewrite Location headers.
+handle /hls/live/* {
+	uri strip_prefix /hls
+	reverse_proxy mediamtx:8888 {
+		header_down Location ^/ /hls/
+	}
+}
+
+handle /hls/* {
+	respond 404
+}
+
+handle {
+	root * /srv/web
+	header X-Content-Type-Options nosniff
+	# No inline or third-party script can run. blob: is how hls.js feeds the player.
+	header Content-Security-Policy "default-src 'self'; media-src 'self' blob:; worker-src 'self' blob:; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+	header Referrer-Policy no-referrer
+	header Cache-Control no-cache
+	file_server
+}

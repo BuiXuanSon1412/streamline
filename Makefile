@@ -5,7 +5,7 @@ TOOLS := $(COMPOSE) run --rm --build $(AS_ME) tools
 
 # The proxy and media server read their mounted files only at start. A checksum in a
 # label makes `up` recreate them when the files change.
-export CADDY_CONFIG := $(shell cat docker/Caddyfile | cksum | cut -d' ' -f1)
+export CADDY_CONFIG := $(shell cat docker/Caddyfile docker/routes.caddy | cksum | cut -d' ' -f1)
 export MEDIA_CONFIG := $(shell cat docker/mediamtx.yml docker/*.sh docker/redact.awk | cksum | cut -d' ' -f1)
 
 # The load tests have their own compose project, volumes and ports.

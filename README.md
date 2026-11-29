@@ -116,7 +116,12 @@ The load test stack has its own volumes and ports (8090, 1945) and lifted limits
 - **RTMP is plain text**, so the stream key can be read on the network path. Keys are also visible
   in process arguments and, for the demo, in container settings, to anyone with Docker access on
   the host.
-- This setup is for local use. It has no TLS.
+- The local setup has no TLS. The deployment setup serves the site, playback and chat over HTTPS.
+
+## Deploy
+
+[docs/DEPLOY.md](docs/DEPLOY.md) describes a one-server deployment with HTTPS and a GitHub
+Actions pipeline. It has been rehearsed locally, **not run on a public server**.
 
 ## Development
 
