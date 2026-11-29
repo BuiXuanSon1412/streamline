@@ -13,7 +13,7 @@ from streamline.core.redis import get_redis
 # ASCII digits only and nothing after them: Redis accepts no more than that.
 ID_PATTERN = re.compile(r"\A[0-9]{1,15}-[0-9]{1,10}\Z")
 START = "0-0"
-# Channels that have a stream, so the writer knows where to look.
+# Channels with messages not yet in Postgres, so the writer knows where to look.
 STREAMS_KEY = "chat:streams"
 
 # Appends and returns the new id together with the one before it, atomically, so a

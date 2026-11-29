@@ -3,6 +3,7 @@
 presence:<channel_id>      sorted set of viewers, scored by their last heartbeat
 discovery:all              sorted set of live channel ids, scored by viewers
 discovery:cat:<category>   the same, per category
+discovery:live             hash of live channel slug -> id, for heartbeats
 """
 
 import time
@@ -14,6 +15,7 @@ WINDOW_SECONDS = 45
 
 ALL_KEY = "discovery:all"
 CATEGORIES_KEY = "discovery:categories"
+LIVE_SLUGS_KEY = "discovery:live"
 
 
 def _presence_key(channel_id: int) -> str:
@@ -32,23 +34,53 @@ def touch(channel_id: int, viewer: str, now: float | None = None) -> None:
     redis.expire(key, WINDOW_SECONDS * 2)
 
 
-# One address may stand for at most `limit` anonymous viewers of a channel at a time,
-# so made-up browser ids cannot inflate the count without bound.
-_ADMIT = """
-redis.call('ZREMRANGEBYSCORE', KEYS[1], '-inf', ARGV[1] - ARGV[3])
-if not redis.call('ZSCORE', KEYS[1], ARGV[2])
-    and redis.call('ZCARD', KEYS[1]) >= tonumber(ARGV[4]) then
-  return 0
+# A whole heartbeat in one round trip. With a second key, the viewer is anonymous: one
+# address may stand for at most `limit` anonymous viewers of a channel at a time, so
+# made-up browser ids cannot inflate the count without bound.
+_HEARTBEAT = """
+local now, viewer, window = tonumber(ARGV[1]), ARGV[2], tonumber(ARGV[3])
+local admitted = true
+if KEYS[2] then
+  redis.call('ZREMRANGEBYSCORE', KEYS[2], '-inf', now - window)
+  if not redis.call('ZSCORE', KEYS[2], viewer)
+      and redis.call('ZCARD', KEYS[2]) >= tonumber(ARGV[4]) then
+    admitted = false
+  else
+    redis.call('ZADD', KEYS[2], now, viewer)
+    redis.call('EXPIRE', KEYS[2], window)
+  end
 end
-redis.call('ZADD', KEYS[1], ARGV[1], ARGV[2])
-redis.call('EXPIRE', KEYS[1], ARGV[3])
-return 1
+if admitted then
+  redis.call('ZADD', KEYS[1], now, viewer)
+  redis.call('EXPIRE', KEYS[1], window * 2)
+end
+return redis.call('ZCOUNT', KEYS[1], '(' .. (now - window), '+inf')
 """
 
 
-def admit_anonymous(channel_id: int, address: str, session_id: str, limit: int) -> bool:
-    key = f"presence:ip:{channel_id}:{address}"
-    return bool(get_redis().eval(_ADMIT, 1, key, time.time(), session_id, WINDOW_SECONDS, limit))
+def heartbeat(channel_id: int, viewer: str, address: str | None = None, limit: int = 0) -> int:
+    """Record a heartbeat and return the viewer count. Give `address` and `limit` for
+    an anonymous viewer."""
+    keys = [_presence_key(channel_id)]
+    if address is not None:
+        keys.append(f"presence:ip:{channel_id}:{address}")
+    args = (time.time(), viewer, WINDOW_SECONDS, limit)
+    return get_redis().eval(_HEARTBEAT, len(keys), *keys, *args)
+
+
+def live_channel(slug: str) -> int | None:
+    """The id of a live channel, if Redis knows it as live."""
+    found = get_redis().hget(LIVE_SLUGS_KEY, slug)
+    return int(found) if found else None
+
+
+def replace_live(channels: dict[str, int]) -> None:
+    """Atomically replace the live channels, given as slug -> id."""
+    pipeline = get_redis().pipeline(transaction=True)
+    pipeline.delete(LIVE_SLUGS_KEY)
+    if channels:
+        pipeline.hset(LIVE_SLUGS_KEY, mapping=channels)
+    pipeline.execute()
 
 
 def count(channel_id: int, now: float | None = None) -> int:
@@ -65,10 +97,11 @@ def prune_and_count(channel_ids: list[int], now: float | None = None) -> dict[in
     return dict(zip(channel_ids, pipeline.execute()[1::2], strict=True))
 
 
-def add_live(channel_id: int, category: str) -> None:
+def add_live(channel_id: int, slug: str, category: str) -> None:
     """List a channel as soon as it goes live; the next tick fills in its count."""
     pipeline = get_redis().pipeline()
     pipeline.zadd(ALL_KEY, {channel_id: 0}, nx=True)
+    pipeline.hset(LIVE_SLUGS_KEY, slug, channel_id)
     if category.strip():
         pipeline.zadd(_category_key(category), {channel_id: 0}, nx=True)
         pipeline.sadd(CATEGORIES_KEY, _category_key(category))

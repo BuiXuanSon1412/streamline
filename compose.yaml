@@ -40,6 +40,9 @@ services:
 
   api:
     <<: *app
+    environment:
+      # Per process; Postgres allows 100 connections in all.
+      DB_POOL_SIZE: ${API_DB_POOL_SIZE:-10}
     depends_on:
       migrate:
         condition: service_completed_successfully

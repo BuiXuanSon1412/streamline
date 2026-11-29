@@ -1,6 +1,8 @@
 import pytest
+from rest_framework_simplejwt.tokens import AccessToken
 
 from streamline.channels.models import StreamSession
+from streamline.core.redis import get_redis
 from streamline.media import lifecycle
 from streamline.presence import store
 from streamline.presence.tasks import recompute_presence
@@ -44,6 +46,39 @@ def test_a_signed_in_user_counts_once_across_devices(client_for, make_channel, g
     viewer = client_for(make_channel("bob")[0].owner)
     beat(viewer, session_id="laptop-aaaaaaaaaaa")
     assert beat(viewer, session_id="phone-bbbbbbbbbbbbb").json() == {"viewers": 1}
+
+
+@pytest.mark.parametrize("signed_in", [False, True])
+def test_a_heartbeat_does_not_touch_the_database(
+    api, make_channel, go_live, django_assert_num_queries, signed_in
+):
+    channel, _ = make_channel()
+    go_live(channel)
+    if signed_in:  # A real token: forced authentication would hide the user lookup.
+        token = AccessToken.for_user(channel.owner)
+        api.credentials(HTTP_AUTHORIZATION=f"Bearer {token}")
+    with django_assert_num_queries(0):
+        assert beat(api).json() == {"viewers": 1}
+    expected = f"u:{channel.owner_id}" if signed_in else f"a:{TAB}"
+    assert get_redis().zrange(f"presence:{channel.pk}", 0, -1) == [expected]
+
+
+def test_heartbeats_survive_redis_losing_the_live_list(api, make_channel, go_live):
+    channel, _ = make_channel()
+    go_live(channel)
+    store.replace_live({})
+    assert beat(api).json() == {"viewers": 1}
+    recompute_presence()
+    assert store.live_channel("alice") == channel.pk
+
+
+def test_an_ended_stream_leaves_the_live_list_at_the_next_tick(api, make_channel, go_live):
+    channel, _ = make_channel()
+    session = go_live(channel)
+    StreamSession.objects.filter(pk=session.pk).update(status=StreamSession.Status.ENDED)
+    recompute_presence()
+    assert store.live_channel("alice") is None
+    assert beat(api).json() == {"viewers": 0}
 
 
 def test_offline_channels_collect_no_viewers(api, make_channel):

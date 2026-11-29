@@ -70,7 +70,7 @@ def stream_ready(
         session = StreamSession.objects.create(channel=channel, started_at=now, source_id=source_id)
         logger.info("session %s started for channel %s", session.pk, channel.slug)
         # Only a new session notifies; every resume path returned above.
-        transaction.on_commit(lambda: presence.add_live(channel.pk, channel.category))
+        transaction.on_commit(lambda: presence.add_live(channel.pk, channel.slug, channel.category))
         transaction.on_commit(lambda: fan_out_live.delay(session.pk))
         return session, True
 

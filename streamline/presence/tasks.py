@@ -16,6 +16,7 @@ def recompute_presence(now: float | None = None) -> None:
     store.replace_ranking(
         [(s.channel_id, s.channel.category, counts[s.channel_id]) for s in sessions]
     )
+    store.replace_live({s.channel.slug: s.channel_id for s in sessions})
     for session in sessions:
         viewers = counts[session.channel_id]
         if viewers > session.peak_viewers:

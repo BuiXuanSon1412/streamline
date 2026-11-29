@@ -12,14 +12,20 @@ from django.utils import timezone
 from rest_framework_simplejwt.tokens import AccessToken
 
 from streamline.channels import follows
-from streamline.chat import posting, store, writer
-from streamline.chat.fanout import fanout
+from streamline.chat import bus, consumers, posting, store, writer
+from streamline.chat.fanout import get_fanout
 from streamline.chat.models import Ban, BannedTerm, ChannelRole
 from streamline.config.asgi import application
 
 pytestmark = pytest.mark.django_db(transaction=True)
 
 in_thread = sync_to_async
+
+
+@pytest.fixture(autouse=True, params=["pubsub", "group"])
+def _each_fanout(request, settings):
+    """Everything here holds for both ways of reaching the sockets."""
+    settings.CHAT_FANOUT = request.param
 
 
 @pytest.fixture(autouse=True)
@@ -295,7 +301,7 @@ async def test_out_of_order_and_lost_events_are_repaired(room, connect):
     stored = [await in_thread(store.append)(room.pk, 1, "u", f"m{number}") for number in range(4)]
     events = [{"previous": previous, "frame": message.frame()} for message, previous in stored]
     for index in (2, 0, 3, 3):  # m1 is never published
-        await fanout.publish(room.pk, events[index])
+        await get_fanout().publish(room.pk, events[index])
     texts = [(await client.receive_json_from())["text"] for _ in range(4)]
     assert texts == ["m0", "m1", "m2", "m3"]
     assert await client.receive_nothing()
@@ -340,8 +346,50 @@ async def test_an_idle_connection_stays_open(room, connect):
     client = await connect()
     await asyncio.sleep(12)
     message, previous = await in_thread(store.append)(room.pk, 1, "u", "still there?")
-    await fanout.publish(room.pk, {"previous": previous, "frame": message.frame()})
+    await get_fanout().publish(room.pk, {"previous": previous, "frame": message.frame()})
     assert (await client.receive_json_from(timeout=5))["text"] == "still there?"
+
+
+async def test_a_message_published_during_a_replay_arrives_once_and_in_order(
+    room, connect, monkeypatch
+):
+    """The replay is held up; a message published meanwhile must neither be lost,
+    doubled, nor sent ahead of it."""
+    first, _ = await in_thread(store.append)(room.pk, 1, "u", "m0")
+    await in_thread(store.append)(room.pk, 1, "u", "m1")
+    release = asyncio.Event()
+    push = consumers.ChatConsumer._push_waiting
+
+    async def slow_push(self, frame):
+        await release.wait()
+        await push(self, frame)
+
+    monkeypatch.setattr(consumers.ChatConsumer, "_push_waiting", slow_push)
+    client = await connect(first={"type": "resume", "last_id": first.id})
+    await asyncio.sleep(0.2)  # The replay of m1 is now waiting.
+    message, previous = await in_thread(store.append)(room.pk, 1, "u", "m2")
+    await get_fanout().publish(room.pk, {"previous": previous, "frame": message.frame()})
+    await asyncio.sleep(0.2)
+    release.set()
+    assert [(await client.receive_json_from())["text"] for _ in range(2)] == ["m1", "m2"]
+    assert await client.receive_nothing()
+
+
+async def test_a_restored_subscription_makes_members_read_what_they_missed():
+    class Member:
+        resynced = 0
+
+        def resync(self):
+            self.resynced += 1
+
+    class Deaf:  # A member with no way to repair, as for moderation events.
+        pass
+
+    subscription = bus.Bus("test:channel", "deliver")
+    member = Member()
+    subscription.rooms = {1: {member}, 2: {Deaf()}}
+    subscription._resubscribed()
+    assert member.resynced == 1
 
 
 # --- synchronous pieces ----------------------------------------------------------------

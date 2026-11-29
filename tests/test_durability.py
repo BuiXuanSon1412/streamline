@@ -73,6 +73,34 @@ def test_messages_are_written_once(room, users):
     assert get_redis().xpending(store.stream_key(room.pk), writer.GROUP)["pending"] == 0
 
 
+def waiting() -> set[str]:
+    return get_redis().smembers(store.STREAMS_KEY)
+
+
+def test_the_writer_only_visits_channels_with_something_to_write(room, users, monkeypatch):
+    post(room, users["bob"], "one")
+    assert waiting() == {str(room.pk)}
+    writer.persist_all()
+    assert waiting() == set()
+    post(room, users["bob"], "two")
+    assert waiting() == {str(room.pk)}
+
+    # Appended while the writer was busy with the channel: it must not be forgotten.
+    original = writer._trim
+
+    def trim_then_post(channel_id):
+        original(channel_id)
+        post(room, users["bob"], "three")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(writer, "_trim", trim_then_post)
+        writer.persist_all()
+    assert waiting() == {str(room.pk)}
+    writer.persist_all()
+    assert waiting() == set()
+    assert [text for text, _ in stored()] == ["one", "two", "three"]
+
+
 @pytest.mark.parametrize("moment", ["before the commit", "after the commit"])
 def test_a_crashed_writer_loses_and_duplicates_nothing(room, users, settings, monkeypatch, moment):
     post(room, users["bob"], "survivor")
@@ -88,6 +116,8 @@ def test_a_crashed_writer_loses_and_duplicates_nothing(room, users, settings, mo
         with pytest.raises(Crash):
             writer.persist_all()
     assert len(stored()) == (0 if moment == "before the commit" else 1)
+    writer.persist_all()  # The entry is still pending, so the channel is not forgotten.
+    assert waiting() == {str(room.pk)}
 
     post(room, users["bob"], "later")
     settings.CHAT_CLAIM_IDLE_MS = 0  # the crashed writer's entries are old enough
@@ -113,6 +143,36 @@ def test_unstored_messages_survive_trimming(room, users, settings, monkeypatch):
     settings.CHAT_CLAIM_IDLE_MS = 0
     writer.persist_all()
     assert len(stored()) == 5 and len(store.all_messages(room.pk)) == 2
+
+
+def test_trimming_reads_only_what_it_removes(room, users, settings, monkeypatch):
+    """Found by the load tests: the writer read the whole kept stream on every pass."""
+    settings.CHAT_STREAM_MAXLEN = 10
+    for number in range(12):
+        store.append(room.pk, users["bob"].pk, "bob", f"m{number}")
+    read = []
+    for name in ("xrange", "xrevrange"):
+        original = getattr(get_redis(), name)
+
+        def spy(*args, _original=original, **kwargs):
+            read.append(kwargs.get("count"))
+            return _original(*args, **kwargs)
+
+        monkeypatch.setattr(get_redis(), name, spy)
+    writer.persist_all()
+    assert texts(store.all_messages(room.pk)) == [f"m{number}" for number in range(2, 12)]
+    assert read[:1] == [3]  # Two to remove, and the first one to keep.
+    assert len(stored()) == 12
+
+
+def test_a_large_backlog_is_trimmed_over_several_passes(room, users, settings, monkeypatch):
+    settings.CHAT_STREAM_MAXLEN = 2
+    monkeypatch.setattr(writer, "TRIM_BATCH", 3)
+    for number in range(10):
+        store.append(room.pk, users["bob"].pk, "bob", f"m{number}")
+    writer.persist_all()
+    assert len(store.all_messages(room.pk)) == 7
+    assert len(stored()) == 10
 
 
 def test_deleted_accounts_and_channels_do_not_block_the_writer(room, users, make_channel):

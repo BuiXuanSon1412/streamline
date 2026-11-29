@@ -6,13 +6,12 @@ set of followers is fixed at the session start and inserts ignore conflicts.
 """
 
 from celery import shared_task
+from django.conf import settings
 from django.db import DatabaseError
 
 from streamline.channels.models import Follow, StreamSession
 
 from .models import Notification
-
-CHUNK_SIZE = 1000
 
 RETRY = {
     "autoretry_for": (DatabaseError,),
@@ -33,9 +32,10 @@ def fan_out_live(session_id: int) -> None:
         return
     followers = _followers_at_start(session)
     after = 0
+    size = settings.NOTIFY_CHUNK_SIZE
     while True:
         ids = list(
-            followers.filter(pk__gt=after).order_by("pk").values_list("pk", flat=True)[:CHUNK_SIZE]
+            followers.filter(pk__gt=after).order_by("pk").values_list("pk", flat=True)[:size]
         )
         if not ids:
             return

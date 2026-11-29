@@ -8,7 +8,10 @@ TOOLS := $(COMPOSE) run --rm --build $(AS_ME) tools
 export CADDY_CONFIG := $(shell cat docker/Caddyfile | cksum | cut -d' ' -f1)
 export MEDIA_CONFIG := $(shell cat docker/mediamtx.yml docker/*.sh docker/redact.awk | cksum | cut -d' ' -f1)
 
-.PHONY: env up down logs ps test lint format migrations lock broadcast verify e2e seed demo loadtest
+# The load tests have their own compose project, volumes and ports.
+BENCH := WEB_PORT=8090 RTMP_PORT=1945 $(COMPOSE) -p streamline-bench -f compose.yaml -f compose.bench.yaml
+
+.PHONY: env up down logs ps test lint format migrations lock broadcast verify e2e seed demo loadtest bench-up bench-down
 
 # Create .env, or add variables it is missing. Existing values are never changed.
 env:
@@ -62,5 +65,17 @@ demo: up
 	@. ./.env; echo "Demo is live: http://localhost:$${WEB_PORT:-8080}/#/c/demo"
 	@echo "Log in as demo or demo-viewer; the password is DEMO_PASSWORD in .env"
 
-seed loadtest:
-	@echo "'make $@' is not implemented yet" >&2; exit 1
+bench-up: env
+	$(BENCH) up -d --build --wait
+
+# About 1M users, 100k channels, 10M follows, 10M chat messages. SEED_ARGS overrides.
+seed: bench-up
+	$(BENCH) exec -T api python manage.py seed_scale $(SEED_ARGS)
+
+# SCENARIO: fanout rooms lag heartbeat reads history golive video all
+loadtest: bench-up
+	BENCH="$(BENCH)" sh loadtest/run.sh $(or $(SCENARIO),all)
+
+# Removes the load test containers and their data.
+bench-down: env
+	$(BENCH) --profile bench --profile demo down -v --remove-orphans

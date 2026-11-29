@@ -34,18 +34,18 @@ def start(channel, **kwargs):
 
 
 def test_going_live_notifies_each_follower_once(
-    followed, monkeypatch, django_capture_on_commit_callbacks
+    followed, settings, django_capture_on_commit_callbacks
 ):
     channel, users = followed
-    monkeypatch.setattr(tasks, "CHUNK_SIZE", 2)  # five followers: three chunks
+    settings.NOTIFY_CHUNK_SIZE = 2  # five followers: three chunks
     with django_capture_on_commit_callbacks(execute=True):
         session = start(channel)
     assert rows() == [(user.pk, session.pk, "live") for user in users]
 
 
-def test_running_the_fan_out_twice_changes_nothing(followed, monkeypatch):
+def test_running_the_fan_out_twice_changes_nothing(followed, settings):
     channel, _ = followed
-    monkeypatch.setattr(tasks, "CHUNK_SIZE", 2)
+    settings.NOTIFY_CHUNK_SIZE = 2
     session = start(channel)
     tasks.fan_out_live(session.pk)
     first = list(Notification.objects.order_by("pk").values())
@@ -54,9 +54,9 @@ def test_running_the_fan_out_twice_changes_nothing(followed, monkeypatch):
     assert len(first) == 5
 
 
-def test_fan_out_completes_after_a_crash_in_the_middle(followed, monkeypatch):
+def test_fan_out_completes_after_a_crash_in_the_middle(followed, settings, monkeypatch):
     channel, users = followed
-    monkeypatch.setattr(tasks, "CHUNK_SIZE", 2)
+    settings.NOTIFY_CHUNK_SIZE = 2
     session = start(channel)
     real_delay = tasks.notify_chunk.delay
     delivered = []

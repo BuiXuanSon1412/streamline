@@ -11,6 +11,8 @@ never in the URL. Without `auth` a connection is read-only.
 Order: a connection keeps the id of the last message it sent. A live event says which
 message precedes it; if that is not the last one sent, the gap is read from the stream.
 So every connection sees ids in increasing order, with none repeated or skipped.
+Taking a live event never waits, so one connection cannot delay the others: anything
+that needs the stream is done in a task of that connection, under `reading`.
 
 Limits: connections per client address (per process), inbound frames per connection, and
 sending stops once the token has expired or the account is disabled.
@@ -30,6 +32,7 @@ from asgiref.sync import sync_to_async
 from channels.db import database_sync_to_async
 from channels.generic.websocket import AsyncWebsocketConsumer
 from django.conf import settings
+from redis.exceptions import RedisError
 from rest_framework_simplejwt.exceptions import TokenError
 from rest_framework_simplejwt.settings import api_settings
 from rest_framework_simplejwt.tokens import AccessToken
@@ -39,7 +42,7 @@ from streamline.channels.models import Channel
 
 from . import history, store
 from .bus import get_bus
-from .fanout import fanout
+from .fanout import get_fanout
 from .posting import ChatError, post_message
 
 logger = logging.getLogger(__name__)
@@ -98,6 +101,8 @@ class ChatConsumer(AsyncWebsocketConsumer):
     closing = False
     writer: asyncio.Task | None = None
     background: asyncio.Task | None = None
+    behind = False  # The stream may hold messages this connection has not been sent.
+    repair: asyncio.Task | None = None
 
     async def __call__(self, scope, receive, send):
         try:
@@ -126,21 +131,23 @@ class ChatConsumer(AsyncWebsocketConsumer):
             return
         # Items are frames to send, or an int: close with that code and stop.
         self.queue: asyncio.Queue[str | int] = asyncio.Queue(settings.CHAT_SEND_QUEUE)
-        await fanout.join(self.room, self)
+        self.reading = asyncio.Lock()  # Held while the cursor follows the stream.
+        await get_fanout().join(self.room, self)
         await get_bus().join(self.room, self)
         await self.accept()
         self.writer = asyncio.create_task(self._write())
 
     async def disconnect(self, code: int) -> None:
         self.closing = True
-        if self.writer:
-            self.writer.cancel()
+        for task in (self.writer, self.repair):
+            if task:
+                task.cancel()
         await self._leave()
 
     async def _leave(self) -> None:
         if self.room is not None:
             await get_bus().leave(self.room, self)
-            await fanout.leave(self.room, self)
+            await get_fanout().leave(self.room, self)
 
     # --- outgoing ---------------------------------------------------------------------
 
@@ -154,12 +161,12 @@ class ChatConsumer(AsyncWebsocketConsumer):
                     return
                 await self.send(text_data=item)
 
-    def _push(self, frame: dict) -> None:
+    def _push(self, frame: dict | str) -> None:
         """Queue a frame without waiting. A full queue means the client is too slow."""
         if self.closing:
             return
         try:
-            self.queue.put_nowait(json.dumps(frame))
+            self.queue.put_nowait(frame if isinstance(frame, str) else json.dumps(frame))
         except asyncio.QueueFull:
             self._drop()
 
@@ -263,11 +270,12 @@ class ChatConsumer(AsyncWebsocketConsumer):
         )
         if gap:
             self._push({"type": "notice", "code": "history_gap"})
-        self.cursor = last_id
-        for message in messages:
-            await self._push_waiting(message.frame())
-            self.cursor = message.id
-        await self._catch_up()
+        async with self.reading:
+            self.cursor = last_id
+            for message in messages:
+                await self._push_waiting(message.frame())
+                self.cursor = message.id
+            await self._read_stream()
 
     def _refuse_token(self) -> None:
         self._error("invalid_token", "The token is invalid or has expired.")
@@ -305,24 +313,47 @@ class ChatConsumer(AsyncWebsocketConsumer):
         except Channel.DoesNotExist:
             self._close_after(CLOSE_NO_CHANNEL)
             return
-        await fanout.publish(self.room, {"previous": previous, "frame": message.frame()})
+        await get_fanout().publish(self.room, {"previous": previous, "frame": message.frame()})
 
     # --- events from other connections -------------------------------------------------
 
     async def chat_event(self, message: dict) -> None:
-        await self.on_event(message["event"])
+        self.deliver(message["event"])
 
-    async def on_event(self, event: dict) -> None:
+    def deliver(self, event: dict) -> None:
+        """A message was published. Send it if it is the next one, else read the stream."""
         if self.cursor is None or self.closing:
             return
         frame = event["frame"]
-        if store.id_order(frame["id"]) <= store.id_order(self.cursor):
-            return  # Already sent while catching up.
-        if store.id_order(event["previous"]) <= store.id_order(self.cursor):
-            self._push(frame)
-            self.cursor = frame["id"]
-        else:
-            await self._catch_up(upto=frame["id"])
+        if not self.reading.locked():
+            order = store.id_order(self.cursor)
+            if store.id_order(frame["id"]) <= order:
+                return  # Already sent while catching up.
+            if store.id_order(event["previous"]) <= order:
+                # Serialised once for all the connections that share this event.
+                if "text" not in event:
+                    event["text"] = json.dumps(frame)
+                self._push(event["text"])
+                self.cursor = frame["id"]
+                return
+        self.resync()
+
+    def resync(self) -> None:
+        """Read what was missed from the stream, without making the caller wait."""
+        if self.cursor is None or self.closing:
+            return
+        self.behind = True
+        if self.repair is None or self.repair.done():
+            self.repair = asyncio.create_task(self._repair())
+
+    async def _repair(self) -> None:
+        try:
+            while self.behind and not self.closing:
+                self.behind = False
+                await self._catch_up()
+        except RedisError:
+            # The next message shows the gap again.
+            logger.warning("could not read missed chat messages in channel %s", self.room)
 
     def on_moderation(self, event: dict) -> None:
         if event["frame"]:
@@ -330,9 +361,14 @@ class ChatConsumer(AsyncWebsocketConsumer):
         if self.user is not None and self.user.pk == event["target"]:
             self._push({"type": "notice", "code": event["notice"]})
 
-    async def _catch_up(self, upto: str = "+") -> None:
+    async def _catch_up(self) -> None:
+        async with self.reading:
+            await self._read_stream()
+
+    async def _read_stream(self) -> None:
+        """Send everything after the cursor. The caller holds `reading`."""
         while not self.closing:
-            batch = await _redis_call(store.read_after, self.room, self.cursor, upto, 200)
+            batch = await _redis_call(store.read_after, self.room, self.cursor, "+", 200)
             for message in batch:
                 await self._push_waiting(message.frame())
                 self.cursor = message.id

@@ -1,16 +1,20 @@
-"""Regressions for what the M5 review found."""
+"""Regressions for what the security review and the load tests found."""
 
+import asyncio
 import json
 import logging
 import time
+from types import SimpleNamespace
 
 import pytest
 from asgiref.sync import sync_to_async
+from channels.layers import get_channel_layer
 from channels.testing import WebsocketCommunicator
 from django.db import connections
 from rest_framework_simplejwt.tokens import AccessToken
 
 from streamline.chat import moderation, posting
+from streamline.chat.fanout import get_fanout
 from streamline.chat.models import BannedTerm, ChannelRole
 from streamline.config.asgi import application
 from streamline.core.logging import JsonFormatter
@@ -183,3 +187,15 @@ async def test_a_deactivated_account_cannot_keep_chatting(room, bob, settings):
     await in_thread(bob.save)()
     assert (await exchange(client, {"type": "msg", "text": "still me"}))["code"] == "invalid_token"
     await client.disconnect()
+
+
+@pytest.mark.django_db(transaction=True)
+async def test_many_sockets_can_leave_a_chat_group_at_once(settings):
+    """Found by the load tests: a mass disconnect exhausted the Redis connection pool,
+    and the sockets that failed to leave stayed in the group for a day."""
+    settings.CHAT_FANOUT = "group"
+    layer = get_channel_layer()
+    members = [SimpleNamespace(channel_name=await layer.new_channel()) for _ in range(500)]
+    await asyncio.gather(*(get_fanout().join(7, member) for member in members))
+    await asyncio.gather(*(get_fanout().leave(7, member) for member in members))
+    assert await layer.connection(layer.consistent_hash("chat.7")).zcard("asgi:group:chat.7") == 0

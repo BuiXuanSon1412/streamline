@@ -14,7 +14,7 @@ discovery, chat and moderation.
 |---|---|
 | Global ingest points of presence | One MediaMTX instance accepting RTMP |
 | Large transcoding farm | ffmpeg relay, pass-through (no transcoding) |
-| CDN | None. HLS is served from one server, so only a few viewers are supported |
+| CDN | None. HLS is served from one server, so viewers are limited by its bandwidth |
 | Chat system with huge fan-out | Built here: WebSocket chat, moderation, durable history |
 | Follows, notifications, viewer counts, discovery | Built here |
 | VOD, clips, subscriptions, payments | Not built |
@@ -85,6 +85,25 @@ flowchart LR
 - **PostgreSQL is the source of truth.** Presence and ranking in Redis are rebuilt from
   heartbeats. Chat messages exist only in Redis (append-only persistence on) for about a second
   before they are written.
+
+## Performance
+
+Measured on one laptop that also ran the load generator, so read these as comparisons, not
+capacity. Details, commands and what changed are in [docs/BENCHMARKS.md](docs/BENCHMARKS.md).
+
+- Chat: p95 delivery under 300 ms with 3,000 sockets in one room at 5 messages/s; it passed one
+  second between 4,000 and 5,000.
+- REST: about 160 requests/s for discovery, channel pages and chat history; 230 for heartbeats.
+- Video: 400 simulated viewers of a 660 kbit/s stream kept up inside the machine, 800 did not.
+
+```sh
+make seed                          # separate load test stack with about 21 million rows
+make loadtest SCENARIO=fanout      # rooms lag heartbeat reads history golive video all
+make bench-down                    # remove it and its data
+```
+
+The load test stack has its own volumes and ports (8090, 1945) and lifted limits. It needs about
+6 GB of disk and, to give steady numbers, a few GB of free memory.
 
 ## Security notes
 

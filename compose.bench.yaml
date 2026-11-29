@@ -1,0 +1,44 @@
+# Load tests: a separate compose project with its own volumes (see `make seed`), the
+# per-client limits lifted, and the k6 load generator. Never use this to serve people.
+x-bench-env: &bench-env
+  DJANGO_ALLOWED_HOSTS: localhost,127.0.0.1,api,caddy,mediamtx
+  SEED_ALLOWED: "1"
+  # All load comes from one address and a few accounts.
+  THROTTLE_ANON: "off"
+  THROTTLE_USER: "off"
+  THROTTLE_AUTH: "off"
+  CHAT_RATE_LIMIT: "1000000"
+  CHAT_MAX_CONNECTIONS_PER_IP: "100000"
+  ANON_VIEWERS_PER_IP: "1000000"
+  # The seeded live channels have no media. With the Control API unreachable the
+  # reconciler leaves them alone.
+  MEDIAMTX_API_URL: http://127.0.0.1:1
+  NOTIFY_CHUNK_SIZE: ${NOTIFY_CHUNK_SIZE:-5000}
+  CHAT_FANOUT: ${CHAT_FANOUT:-}
+
+x-files: &files
+  nofile:
+    soft: 65536
+    hard: 65536
+
+services:
+  caddy:
+    ulimits: *files
+  api:
+    environment: *bench-env
+    ulimits: *files
+  worker:
+    environment: *bench-env
+  beat:
+    environment: *bench-env
+  migrate:
+    environment: *bench-env
+
+  k6:
+    image: grafana/k6:2.4.0
+    profiles: ["bench"]
+    user: "${BENCH_USER:-1000:1000}"
+    ulimits: *files
+    volumes:
+      - ./loadtest:/scripts:ro
+      - ./loadtest/out:/out

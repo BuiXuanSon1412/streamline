@@ -48,6 +48,17 @@ DATABASES = {
         "OPTIONS": {"connect_timeout": 3},
     }
 }
+# Connections each process keeps open and reuses; 0 opens one per request, which costs
+# far more than most queries (password hashing). Set for the API only (compose.yaml).
+DB_POOL_SIZE = int(env("DB_POOL_SIZE", "0"))
+if DB_POOL_SIZE:
+    DATABASES["default"]["OPTIONS"]["pool"] = {
+        "min_size": 1,
+        "max_size": DB_POOL_SIZE,
+        "timeout": 5,  # Seconds a request waits for a free connection.
+    }
+    # Replace connections that died, for example when Postgres restarted.
+    DATABASES["default"]["CONN_HEALTH_CHECKS"] = True
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 AUTH_USER_MODEL = "accounts.User"
 AUTH_PASSWORD_VALIDATORS = [
@@ -67,6 +78,13 @@ USE_TZ = True
 
 REDIS_URL = env("REDIS_URL", "redis://redis:6379/0")
 
+
+def _throttle(name: str, default: str) -> str | None:
+    """A rate such as "600/min", or None for "off" (used by the load tests)."""
+    rate = env(name, default)
+    return None if rate == "off" else rate
+
+
 REST_FRAMEWORK = {
     "DEFAULT_RENDERER_CLASSES": ["rest_framework.renderers.JSONRenderer"],
     "DEFAULT_PARSER_CLASSES": ["rest_framework.parsers.JSONParser"],
@@ -79,9 +97,9 @@ REST_FRAMEWORK = {
         "rest_framework.throttling.UserRateThrottle",
     ],
     "DEFAULT_THROTTLE_RATES": {
-        "anon": env("THROTTLE_ANON", "600/min"),
-        "user": env("THROTTLE_USER", "1200/min"),
-        "auth": env("THROTTLE_AUTH", "30/min"),
+        "anon": _throttle("THROTTLE_ANON", "600/min"),
+        "user": _throttle("THROTTLE_USER", "1200/min"),
+        "auth": _throttle("THROTTLE_AUTH", "30/min"),
     },
     # Caddy is the single proxy in front of the API: trust only the address it appends.
     "NUM_PROXIES": 1,
@@ -110,6 +128,8 @@ CHANNEL_LAYERS = {
         },
     }
 }
+# How chat messages reach the sockets: "pubsub" or "group" (see chat/fanout.py).
+CHAT_FANOUT = env("CHAT_FANOUT", "") or "pubsub"
 # Messages kept in Redis per channel once they are stored in Postgres.
 CHAT_STREAM_MAXLEN = int(env("CHAT_STREAM_MAXLEN", "1000"))
 CHAT_CLAIM_IDLE_MS = 30_000
@@ -127,6 +147,9 @@ ANON_VIEWERS_PER_IP = int(env("ANON_VIEWERS_PER_IP", "20"))
 
 # Password of the demo accounts made by `make demo`; empty disables them.
 DEMO_PASSWORD = env("DEMO_PASSWORD", "")
+
+# Followers notified by one task when a channel goes live.
+NOTIFY_CHUNK_SIZE = int(env("NOTIFY_CHUNK_SIZE", "5000"))
 
 # Media server integration. The secrets travel inside URLs, so they must be URL-safe.
 INTERNAL_SECRET = env("INTERNAL_SECRET")

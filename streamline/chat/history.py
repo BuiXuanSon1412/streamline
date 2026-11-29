@@ -8,6 +8,16 @@ def _from_row(row: ChatMessage) -> store.Message:
     return store.Message(store.unpadded(row.stream_id), row.user.username, row.text, row.user_id)
 
 
+def stored_before(channel_id: int, limit: int, before: str | None = None, after: str | None = None):
+    """Rows of the newest `limit` stored messages with after < id < before, newest first."""
+    rows = ChatMessage.objects.filter(channel_id=channel_id, deleted=False)
+    if before:
+        rows = rows.filter(stream_id__lt=store.sortable(before))
+    if after:
+        rows = rows.filter(stream_id__gt=store.sortable(after))
+    return rows.select_related("user").order_by("-stream_id")[:limit]
+
+
 def recent(
     channel_id: int, limit: int, before: str | None = None, after: str | None = None
 ) -> list[store.Message]:
@@ -17,12 +27,7 @@ def recent(
         return messages
     # Everything trimmed from the stream is in Postgres.
     boundary = messages[0].id if messages else before
-    rows = ChatMessage.objects.filter(channel_id=channel_id, deleted=False)
-    if boundary:
-        rows = rows.filter(stream_id__lt=store.sortable(boundary))
-    if after:
-        rows = rows.filter(stream_id__gt=store.sortable(after))
-    older = rows.select_related("user").order_by("-stream_id")[: limit - len(messages)]
+    older = stored_before(channel_id, limit - len(messages), boundary, after)
     return [_from_row(row) for row in reversed(older)] + messages
 
 

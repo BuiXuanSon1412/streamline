@@ -1,7 +1,9 @@
-"""Moderation events over Redis pub/sub, one subscription per process.
+"""Events over Redis pub/sub, one subscription per process and kind.
 
-Each process delivers an event to its own connections in the room. Pub/sub does not
-store anything: a client that was away re-reads history when it reconnects.
+Each process delivers an event to its own connections in the room: moderation events
+always, chat messages when CHAT_FANOUT is "pubsub". Pub/sub does not store anything:
+a client that was away re-reads history when it reconnects, and members that can
+repair a gap are told to when the subscription is re-established.
 """
 
 import asyncio
@@ -29,13 +31,15 @@ def publish(room: int, frame: dict | None, target: int | None = None, notice: st
 class Bus:
     """The members of this process and the task that listens for them."""
 
-    def __init__(self) -> None:
+    def __init__(self, channel: str = CHANNEL, handler: str = "on_moderation") -> None:
+        self.channel = channel
+        self.handler = handler
         self.rooms: dict[int, set] = {}
         self.task: asyncio.Task | None = None
         self.ready = asyncio.Event()
 
     async def join(self, room: int, member) -> None:
-        """`member.on_moderation(event)` is called for events of the room."""
+        """The handler method of `member` is called for events of the room."""
         self.rooms.setdefault(room, set()).add(member)
         if self.task is None or self.task.done():
             self.ready = asyncio.Event()
@@ -43,7 +47,7 @@ class Bus:
         try:
             await asyncio.wait_for(self.ready.wait(), 5)
         except TimeoutError:
-            logger.warning("moderation events are not available yet")
+            logger.warning("events from %s are not available yet", self.channel)
 
     async def leave(self, room: int, member) -> None:
         members = self.rooms.get(room, set())
@@ -56,7 +60,14 @@ class Bus:
 
     def deliver(self, event: dict) -> None:
         for member in list(self.rooms.get(event["room"], ())):
-            member.on_moderation(event)
+            getattr(member, self.handler)(event)
+
+    def _resubscribed(self) -> None:
+        """Something may have been missed while the subscription was down."""
+        for members in list(self.rooms.values()):
+            for member in list(members):
+                if resync := getattr(member, "resync", None):
+                    resync()
 
     async def _listen(self, ready: asyncio.Event) -> None:
         while True:
@@ -65,27 +76,32 @@ class Bus:
             )
             try:
                 async with client.pubsub() as pubsub:
-                    await pubsub.subscribe(CHANNEL)
+                    await pubsub.subscribe(self.channel)
                     while True:
                         message = await pubsub.get_message(timeout=1.0)
                         if message is None:
                             continue
                         if message["type"] == "subscribe":
+                            if ready.is_set():  # Again, after the connection was lost.
+                                self._resubscribed()
                             ready.set()
                         elif message["type"] == "message":
                             self.deliver(json.loads(message["data"]))
             except RedisError:
-                logger.warning("moderation subscription lost; retrying")
+                logger.warning("subscription to %s lost; retrying", self.channel)
                 await asyncio.sleep(1)
             finally:
                 await client.aclose()
 
 
-_buses: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, Bus] = weakref.WeakKeyDictionary()
+_buses: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, dict[str, Bus]] = (
+    weakref.WeakKeyDictionary()
+)
 
 
-def get_bus() -> Bus:
-    loop = asyncio.get_running_loop()
-    if loop not in _buses:
-        _buses[loop] = Bus()
-    return _buses[loop]
+def get_bus(channel: str = CHANNEL, handler: str = "on_moderation") -> Bus:
+    """This process's bus for a pub/sub channel."""
+    buses = _buses.setdefault(asyncio.get_running_loop(), {})
+    if channel not in buses:
+        buses[channel] = Bus(channel, handler)
+    return buses[channel]
